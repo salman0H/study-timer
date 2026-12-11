@@ -91,6 +91,37 @@ export function parseICS(text: string): PlanInput[] {
   return out;
 }
 
+/** Finds free study windows (>= minMs) across the next `days` days given busy calendar intervals. */
+export function findFreeSlots(
+  busy: { start: number; end: number }[],
+  { days = 7, startHour = 8, endHour = 22, minMs = 30 * 60_000 } = {},
+): { start: number; end: number }[] {
+  const now = Date.now();
+  const base = new Date();
+  base.setHours(0, 0, 0, 0);
+  const free: { start: number; end: number }[] = [];
+
+  for (let i = 0; i < days; i++) {
+    const dayStart = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i, startHour, 0).getTime();
+    const dayEnd = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i, endHour, 0).getTime();
+    const winStart = Math.max(dayStart, now);
+    if (winStart >= dayEnd) continue;
+
+    const blocks = busy
+      .filter((b) => b.end > winStart && b.start < dayEnd)
+      .map((b) => [Math.max(b.start, winStart), Math.min(b.end, dayEnd)] as [number, number])
+      .sort((a, b) => a[0] - b[0]);
+
+    let cursor = winStart;
+    for (const [s, e] of blocks) {
+      if (s - cursor >= minMs) free.push({ start: cursor, end: s });
+      cursor = Math.max(cursor, e);
+    }
+    if (dayEnd - cursor >= minMs) free.push({ start: cursor, end: dayEnd });
+  }
+  return free;
+}
+
 export type ImportResult = { kind: 'backup'; data: AppData } | { kind: 'plans'; items: PlanInput[] };
 
 export function parseImport(text: string, filename: string): ImportResult | null {

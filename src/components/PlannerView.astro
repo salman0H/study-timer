@@ -11,6 +11,7 @@
       <hr />
       <div class="stack">
         <button class="btn ghost" type="button" id="plan-import" data-i18n="import"></button>
+        <button class="btn ghost" type="button" id="plan-free-slots" data-i18n="freeSlots"></button>
         <a class="link sm" id="plan-sample" download data-i18n="sample"></a>
       </div>
     </div>
@@ -38,11 +39,11 @@
   import { ready, getData, subscribe } from '../lib/store';
   import { addPlans, planState, removePlan, setStatus } from '../lib/planner';
   import { planFields, readPlanFields, reviewOverdue, reviewPlan } from '../lib/review';
-  import { parseImport } from '../lib/importer';
+  import { findFreeSlots, parseICS, parseImport } from '../lib/importer';
   import { setSubject, start, timerOf } from '../lib/engine';
   import { dayDiff } from '../lib/jalali';
   import { dur, getLang, jfmt, t, time } from '../lib/i18n';
-  import { h, pickFile, toast } from '../lib/ui';
+  import { ask, h, pickFile, toast } from '../lib/ui';
   import type { Plan } from '../lib/types';
 
   const $ = (id: string) => document.getElementById(id)!;
@@ -153,6 +154,39 @@
       if (!res) return toast(t('importFail'));
       if (res.kind === 'plans') toast(t('imported', { n: addPlans(res.items) }));
       else toast(t('imported', { n: addPlans(res.data.plans.map((p) => ({ ...p, subject: res.data.subjects.find((s) => s.id === p.subjectId)?.name ?? '?' }))) }));
+    });
+
+    $('plan-free-slots').addEventListener('click', async () => {
+      const file = await pickFile('.ics,text/calendar');
+      if (!file) return;
+      const busy = parseICS(await file.text());
+      const slots = findFreeSlots(busy);
+      const list = h(
+        'ul',
+        { class: 'slot-list' },
+        ...(slots.length
+          ? slots.map((slot) => {
+              const btn = h('button', { type: 'button', class: 'btn sm primary' }, t('addSlot'));
+              btn.onclick = () => {
+                $('plan-form-fields').replaceChildren(planFields(new Date(slot.start), new Date(slot.end), true));
+                (document.getElementById('app-dialog') as HTMLDialogElement).close();
+                ($('plan-form').querySelector('[name=subject]') as HTMLInputElement | null)?.focus();
+              };
+              return h(
+                'li',
+                { class: 'slot-item' },
+                h(
+                  'div',
+                  { class: 'grow' },
+                  h('div', { class: 'strong sm' }, jfmt(slot.start, { weekday: 'long', day: 'numeric', month: 'short' })),
+                  h('div', { class: 'muted sm mono' }, `${time(slot.start)}–${time(slot.end)} · ${dur(slot.end - slot.start)}`),
+                ),
+                btn,
+              );
+            })
+          : [h('li', { class: 'empty muted' }, t('freeSlotsEmpty'))]),
+      );
+      await ask({ title: t('freeSlotsTitle'), body: list, actions: [{ id: 'close', label: t('cancel') }] });
     });
 
     $('review-all').addEventListener('click', reviewOverdue);

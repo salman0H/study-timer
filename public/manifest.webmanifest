@@ -1,6 +1,6 @@
 {
-  "name": "Study Timer",
-  "short_name": "Study Timer",
+  "name": "درس بخون بدبخت",
+  "short_name": "درس بخون بدبخت",
   "description": "A calm bilingual study timer with a Jalali planner and weekly reports.",
   "start_url": "/study-timer/",
   "scope": "/study-timer/",

@@ -1,4 +1,4 @@
-# Study Timer
+# درس بخون بدبخت (Study Timer)
 
 A calm, bilingual (**Persian / English**) study timer with a **Jalali (Persian) calendar planner**, **timestamp-accurate tracking**, **live JSON file sync**, and **weekly reports** — built with **Astro**, **TypeScript**, and **GSAP**.
 
