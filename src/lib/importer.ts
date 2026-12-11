@@ -1,0 +1,107 @@
+import type { AppData, Mode, Plan, PlanInput, PlanStatus, Session, Subject } from './types';
+import { defaultSettings, PALETTE, uid } from './model';
+import { jToDate, parseJ } from './jalali';
+
+type Any = Record<string, any>;
+const MODES: Mode[] = ['stopwatch', 'pomodoro', 'countdown'];
+const STATUSES: PlanStatus[] = ['pending', 'done', 'partial', 'missed', 'dropped'];
+const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : NaN);
+const ts = (v: unknown) => (typeof v === 'number' ? v : Date.parse(String(v)));
+
+/** Accepts a v2 backup or the legacy v1 study-data.json and returns clean v2 data. */
+export function normalizeBackup(raw: Any): AppData | null {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.subjects)) return null;
+  const subjects: Subject[] = raw.subjects
+    .filter((s: Any) => s?.id && s?.name)
+    .map((s: Any, i: number) => ({ id: String(s.id), name: String(s.name).slice(0, 60), color: s.color || PALETTE[i % PALETTE.length], archived: !!s.archived }));
+
+  const sessions: Session[] = (raw.sessions ?? [])
+    .map((s: Any): Session | null => {
+      const start = ts(s.start ?? s.startedAt);
+      const end = s.end != null ? ts(s.end) : start + num(s.durationSec) * 1000;
+      if (!(start > 0) || !(end > start)) return null;
+      return { id: String(s.id || uid()), subjectId: String(s.subjectId), start, end, mode: MODES.includes(s.mode) ? s.mode : 'stopwatch' };
+    })
+    .filter(Boolean);
+
+  const plans: Plan[] = (raw.plans ?? [])
+    .map((p: Any): Plan | null => {
+      let { start, end } = p;
+      if (start == null && p.jalaliDate) {
+        const j = parseJ(p.jalaliDate);
+        if (!j) return null;
+        start = jToDate(j, p.startTime).getTime();
+        end = jToDate(j, p.endTime).getTime();
+      }
+      if (!(start > 0) || !(end > start)) return null;
+      const status = p.status === 'completed' ? 'done' : STATUSES.includes(p.status) ? p.status : 'pending';
+      return { id: String(p.id || uid()), subjectId: String(p.subjectId), title: String(p.title || ''), start, end, status };
+    })
+    .filter(Boolean);
+
+  const s = raw.settings ?? {};
+  const settings = { ...defaultSettings(), ...(raw.version === 2 ? s : { lang: s.lang, theme: s.theme, focusMin: s.pomodoroMinutes ?? 25, countdownMin: s.customMinutes ?? 45, subjectId: s.selectedSubjectId ?? null }) };
+  if (!MODES.includes(settings.mode)) settings.mode = 'stopwatch';
+
+  return { version: 2, settings, subjects, sessions, plans, timer: raw.version === 2 ? raw.timer ?? null : null, updatedAt: num(raw.updatedAt) || Date.now() };
+}
+
+/** Plain JSON schedule: [{ subject, title, jalaliDate, startTime, endTime }]. */
+function fromJsonItems(items: Any[]): PlanInput[] {
+  return items
+    .map((it): PlanInput | null => {
+      const j = parseJ(String(it.jalaliDate ?? it.date ?? ''));
+      const day = j ? null : it.date ? new Date(it.date) : null;
+      const at = (t: string) => (j ? jToDate(j, t) : day ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), ...(t.split(':').map(Number) as [number, number])) : null);
+      const s = it.startTime && at(String(it.startTime));
+      const e = it.endTime && at(String(it.endTime));
+      if (!s || !e || !(e.getTime() > s.getTime()) || !it.subject) return null;
+      return { subject: String(it.subject), title: String(it.title ?? ''), start: s.getTime(), end: e.getTime() };
+    })
+    .filter((x): x is PlanInput => !!x);
+}
+
+/** Minimal RFC 5545 reader: VEVENT with DTSTART/DTEND/SUMMARY/DESCRIPTION. */
+export function parseICS(text: string): PlanInput[] {
+  const lines = text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+  const out: PlanInput[] = [];
+  let ev: Any | null = null;
+  const toMs = (v: string) => {
+    const m = v.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/);
+    if (!m) return NaN;
+    const [y, mo, d, h = '0', mi = '0', se = '0'] = m.slice(1);
+    const args = [+y, +mo - 1, +d, +h, +mi, +se] as const;
+    return m[7] ? Date.UTC(...args) : new Date(...args).getTime();
+  };
+  for (const line of lines) {
+    if (line === 'BEGIN:VEVENT') ev = {};
+    else if (line === 'END:VEVENT' && ev) {
+      if (ev.start && ev.end > ev.start && ev.summary) out.push({ subject: ev.summary, title: ev.description ?? '', start: ev.start, end: ev.end });
+      ev = null;
+    } else if (ev) {
+      const i = line.indexOf(':');
+      const key = line.slice(0, i).split(';')[0];
+      const val = line.slice(i + 1).replace(/\\n/g, ' ').replace(/\\([,;\\])/g, '$1').trim();
+      if (key === 'DTSTART') ev.start = toMs(val);
+      else if (key === 'DTEND') ev.end = toMs(val);
+      else if (key === 'SUMMARY') ev.summary = val;
+      else if (key === 'DESCRIPTION') ev.description = val.slice(0, 120);
+    }
+  }
+  return out;
+}
+
+export type ImportResult = { kind: 'backup'; data: AppData } | { kind: 'plans'; items: PlanInput[] };
+
+export function parseImport(text: string, filename: string): ImportResult | null {
+  if (/\.ics$/i.test(filename) || text.includes('BEGIN:VCALENDAR')) return { kind: 'plans', items: parseICS(text) };
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (Array.isArray(json)) return { kind: 'plans', items: fromJsonItems(json) };
+  const data = normalizeBackup(json as Any);
+  return data ? { kind: 'backup', data } : null;
+}

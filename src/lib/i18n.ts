@@ -1,0 +1,301 @@
+import type { Lang } from './types';
+
+const dict = {
+  fa: {
+    appName: 'تایمر مطالعه',
+    navTimer: 'تایمر',
+    navPlan: 'برنامه',
+    navReport: 'گزارش',
+    navSettings: 'تنظیمات',
+    stopwatch: 'کرنومتر',
+    pomodoro: 'پومودورو',
+    countdown: 'شمارش معکوس',
+    focus: 'تمرکز',
+    break: 'استراحت',
+    start: 'شروع',
+    pause: 'توقف',
+    resume: 'ادامه',
+    reset: 'بازنشانی',
+    skip: 'مرحله بعد',
+    focusView: 'تمام‌صفحه',
+    subject: 'درس',
+    noSubject: 'بدون درس',
+    addSubjectFirst: 'اول یک درس اضافه کنید',
+    today: 'امروز',
+    tomorrow: 'فردا',
+    later: 'بعدتر',
+    now: 'در حال انجام',
+    todayTotal: 'مطالعهٔ امروز',
+    goal: 'هدف روزانه',
+    upNext: 'برنامه‌های پیش رو',
+    nothingPlanned: 'برنامه‌ای ثبت نشده',
+    hintKeys: 'Space توقف/ادامه · F تمام‌صفحه · R بازنشانی · N مرحله بعد',
+    awakeOn: 'صفحه روشن می‌ماند',
+    awakeOff: 'قفل صفحه فعال نیست',
+    awakeNA: 'مرورگر از روشن ماندن صفحه پشتیبانی نمی‌کند',
+    confirmReset: 'تایمر بازنشانی شود؟ زمان ثبت‌شده حفظ می‌شود.',
+    confirmMode: 'تایمر در حال اجراست. تغییر حالت، آن را متوقف و ذخیره می‌کند.',
+    sleepTitle: 'دستگاه در خواب بود',
+    sleepBody: 'از {from} تا {to} ({dur}) تایمر بی‌پاسخ بود. این زمان مطالعه حساب شود؟',
+    countIt: 'حساب شود',
+    discard: 'حذف شود',
+    phaseDone: 'پایان {phase}',
+    // planner
+    addPlan: 'افزودن برنامه',
+    title: 'عنوان',
+    titlePh: 'مثلاً مرور فصل ۳',
+    subjectPh: 'نام درس',
+    date: 'تاریخ (شمسی)',
+    from: 'از',
+    to: 'تا',
+    save: 'ذخیره',
+    cancel: 'انصراف',
+    delete: 'حذف',
+    import: 'ورود فایل (JSON / ICS)',
+    sample: 'نمونهٔ فایل',
+    imported: '{n} برنامه وارد شد',
+    importFail: 'فایل قابل خواندن نبود',
+    invalidPlan: 'تاریخ یا ساعت معتبر نیست',
+    startsIn: '{t} دیگر',
+    endsIn: 'تا {t} دیگر',
+    overdue: 'نیاز به بررسی',
+    history: 'گذشته',
+    startStudy: 'شروع مطالعه',
+    reviewTitle: 'این برنامه انجام شد؟',
+    reviewLogged: 'زمان ثبت‌شده برای این درس در این بازه: {t}',
+    done: 'انجام شد',
+    partial: 'نیمه‌کاره',
+    missed: 'انجام نشد',
+    dropped: 'لغو شد',
+    pending: 'در انتظار',
+    reschedule: 'زمان‌بندی دوباره',
+    drop: 'لغو',
+    review: 'بررسی',
+    // report
+    week: 'هفته',
+    prevWeek: 'هفتهٔ قبل',
+    nextWeek: 'هفتهٔ بعد',
+    thisWeek: 'این هفته',
+    total: 'مجموع',
+    dailyAvg: 'میانگین روزانه',
+    bestDay: 'بهترین روز',
+    planRate: 'انجام برنامه‌ها',
+    streak: 'روزهای پیاپی',
+    days: '{n} روز',
+    exportCsv: 'خروجی CSV',
+    print: 'چاپ / PDF',
+    noData: 'هنوز زمانی برای این هفته ثبت نشده',
+    // settings
+    subjects: 'درس‌ها',
+    add: 'افزودن',
+    archive: 'بایگانی',
+    unarchive: 'بازگردانی',
+    timerSettings: 'تایمر',
+    focusMin: 'تمرکز (دقیقه)',
+    breakMin: 'استراحت کوتاه (دقیقه)',
+    longBreakMin: 'استراحت بلند (دقیقه)',
+    longEvery: 'استراحت بلند هر چند دور',
+    countdownMin: 'شمارش معکوس (دقیقه)',
+    dailyGoalMin: 'هدف روزانه (دقیقه)',
+    sound: 'صدای پایان مرحله',
+    notify: 'اعلان مرورگر',
+    data: 'داده‌ها',
+    fileSync: 'همگام‌سازی با فایل JSON',
+    fileSyncHelp: 'یک فایل study-data.json انتخاب کنید تا هر تغییر خودکار در آن ذخیره شود.',
+    fileSyncNA: 'این مرورگر از ذخیرهٔ مستقیم فایل پشتیبانی نمی‌کند؛ از خروجی/ورود استفاده کنید.',
+    connectFile: 'انتخاب فایل',
+    reconnect: 'اتصال دوباره',
+    disconnect: 'قطع اتصال',
+    connectedTo: 'متصل به {name}',
+    fileHasData: 'این فایل داده دارد. کدام نسخه نگه داشته شود؟',
+    useFile: 'دادهٔ فایل',
+    useApp: 'دادهٔ فعلی برنامه',
+    exportJson: 'خروجی پشتیبان',
+    importBackup: 'بازیابی پشتیبان',
+    restoreConfirm: 'همهٔ داده‌های فعلی با فایل پشتیبان جایگزین شود؟',
+    restored: 'داده‌ها بازیابی شد',
+    wipe: 'پاک کردن همه',
+    wipeConfirm: 'همهٔ درس‌ها، زمان‌ها و برنامه‌ها پاک شود؟ این کار برگشت‌پذیر نیست.',
+    deleteSubjectConfirm: 'درس «{name}» و همهٔ زمان‌ها و برنامه‌هایش حذف شود؟',
+    language: 'زبان',
+    theme: 'پوسته',
+    light: 'روشن',
+    dark: 'تیره',
+    system: 'سیستم',
+    saved: 'ذخیره شد',
+    h: 'س',
+    m: 'د',
+  },
+  en: {
+    appName: 'Study Timer',
+    navTimer: 'Timer',
+    navPlan: 'Plan',
+    navReport: 'Report',
+    navSettings: 'Settings',
+    stopwatch: 'Stopwatch',
+    pomodoro: 'Pomodoro',
+    countdown: 'Countdown',
+    focus: 'Focus',
+    break: 'Break',
+    start: 'Start',
+    pause: 'Pause',
+    resume: 'Resume',
+    reset: 'Reset',
+    skip: 'Next phase',
+    focusView: 'Full screen',
+    subject: 'Subject',
+    noSubject: 'No subject',
+    addSubjectFirst: 'Add a subject first',
+    today: 'Today',
+    tomorrow: 'Tomorrow',
+    later: 'Later',
+    now: 'In progress',
+    todayTotal: 'Studied today',
+    goal: 'Daily goal',
+    upNext: 'Up next',
+    nothingPlanned: 'Nothing planned',
+    hintKeys: 'Space pause/resume · F full screen · R reset · N next phase',
+    awakeOn: 'Screen stays awake',
+    awakeOff: 'Screen lock inactive',
+    awakeNA: 'This browser cannot keep the screen awake',
+    confirmReset: 'Reset the timer? Logged time is kept.',
+    confirmMode: 'The timer is running. Switching mode will stop and save it.',
+    sleepTitle: 'Your device was asleep',
+    sleepBody: 'The timer was unresponsive from {from} to {to} ({dur}). Count this as study time?',
+    countIt: 'Count it',
+    discard: 'Discard',
+    phaseDone: '{phase} finished',
+    addPlan: 'Add plan',
+    title: 'Title',
+    titlePh: 'e.g. Review chapter 3',
+    subjectPh: 'Subject name',
+    date: 'Date (Jalali)',
+    from: 'From',
+    to: 'To',
+    save: 'Save',
+    cancel: 'Cancel',
+    delete: 'Delete',
+    import: 'Import file (JSON / ICS)',
+    sample: 'Sample file',
+    imported: '{n} plans imported',
+    importFail: 'Could not read that file',
+    invalidPlan: 'Date or time is not valid',
+    startsIn: 'in {t}',
+    endsIn: '{t} left',
+    overdue: 'Needs review',
+    history: 'Past',
+    startStudy: 'Start studying',
+    reviewTitle: 'Did you complete this?',
+    reviewLogged: 'Time logged for this subject in this window: {t}',
+    done: 'Done',
+    partial: 'Partly',
+    missed: 'Not done',
+    dropped: 'Dropped',
+    pending: 'Pending',
+    reschedule: 'Reschedule',
+    drop: 'Drop',
+    review: 'Review',
+    week: 'Week',
+    prevWeek: 'Previous week',
+    nextWeek: 'Next week',
+    thisWeek: 'This week',
+    total: 'Total',
+    dailyAvg: 'Daily average',
+    bestDay: 'Best day',
+    planRate: 'Plans completed',
+    streak: 'Day streak',
+    days: '{n} days',
+    exportCsv: 'Export CSV',
+    print: 'Print / PDF',
+    noData: 'No study time logged this week yet',
+    subjects: 'Subjects',
+    add: 'Add',
+    archive: 'Archive',
+    unarchive: 'Restore',
+    timerSettings: 'Timer',
+    focusMin: 'Focus (min)',
+    breakMin: 'Short break (min)',
+    longBreakMin: 'Long break (min)',
+    longEvery: 'Long break every N rounds',
+    countdownMin: 'Countdown (min)',
+    dailyGoalMin: 'Daily goal (min)',
+    sound: 'Sound at phase end',
+    notify: 'Browser notifications',
+    data: 'Data',
+    fileSync: 'Sync to a JSON file',
+    fileSyncHelp: 'Pick a study-data.json file and every change is written to it automatically.',
+    fileSyncNA: 'This browser cannot write files directly; use export/import instead.',
+    connectFile: 'Choose file',
+    reconnect: 'Reconnect',
+    disconnect: 'Disconnect',
+    connectedTo: 'Connected to {name}',
+    fileHasData: 'This file already has data. Which version should be kept?',
+    useFile: 'File data',
+    useApp: 'Current app data',
+    exportJson: 'Export backup',
+    importBackup: 'Restore backup',
+    restoreConfirm: 'Replace all current data with this backup?',
+    restored: 'Data restored',
+    wipe: 'Erase everything',
+    wipeConfirm: 'Erase all subjects, sessions and plans? This cannot be undone.',
+    deleteSubjectConfirm: 'Delete “{name}” with all its sessions and plans?',
+    language: 'Language',
+    theme: 'Theme',
+    light: 'Light',
+    dark: 'Dark',
+    system: 'System',
+    saved: 'Saved',
+    h: 'h',
+    m: 'm',
+  },
+} as const;
+
+export type Key = keyof (typeof dict)['en'];
+let lang: Lang = (localStorage.getItem('st-lang') as Lang) || 'fa';
+
+export const getLang = () => lang;
+export const locale = () => (lang === 'fa' ? 'fa-IR' : 'en-GB');
+
+export function t(key: Key, vars: Record<string, string | number> = {}): string {
+  return dict[lang][key].replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''));
+}
+
+export const num = (n: number) => new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(n);
+
+/** 5400000 → "1h 30m" / "۱س ۳۰د" */
+export function dur(ms: number): string {
+  const totalMin = Math.round(ms / 60000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (!h) return `${num(m)}${t('m')}`;
+  return m ? `${num(h)}${t('h')} ${num(m)}${t('m')}` : `${num(h)}${t('h')}`;
+}
+
+/** Timer digits always use Latin numerals in the mono face. */
+export function clock(ms: number): string {
+  const s = Math.floor(Math.max(0, ms) / 1000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  const h = Math.floor(s / 3600);
+  return `${h ? `${p(h)}:` : ''}${p(Math.floor((s % 3600) / 60))}:${p(s % 60)}`;
+}
+
+export const jfmt = (d: Date | number, opts: Intl.DateTimeFormatOptions) =>
+  new Intl.DateTimeFormat(`${locale()}-u-ca-persian`, opts).format(d);
+
+export const time = (d: Date | number) => new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+
+/** Applies language to <html> and every [data-i18n*] node in the document. */
+export function applyLang(next: Lang, root: ParentNode = document) {
+  lang = next;
+  const html = document.documentElement;
+  html.lang = next;
+  html.dir = next === 'fa' ? 'rtl' : 'ltr';
+  root.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => (el.textContent = t(el.dataset.i18n as Key)));
+  root.querySelectorAll<HTMLInputElement>('[data-i18n-ph]').forEach((el) => (el.placeholder = t(el.dataset.i18nPh as Key)));
+  root.querySelectorAll<HTMLElement>('[data-i18n-label]').forEach((el) => {
+    const v = t(el.dataset.i18nLabel as Key);
+    el.title = v;
+    el.setAttribute('aria-label', v);
+  });
+  document.title = t('appName');
+}

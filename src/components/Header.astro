@@ -1,0 +1,70 @@
+---
+const tabs = [
+  { id: 'timer', key: 'navTimer', icon: 'M12 8v4l2.5 2.5M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z' },
+  { id: 'plan', key: 'navPlan', icon: 'M8 3v3M16 3v3M4 9h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z' },
+  { id: 'report', key: 'navReport', icon: 'M5 20V10M12 20V4M19 20v-7' },
+  { id: 'settings', key: 'navSettings', icon: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6' },
+];
+---
+
+<header class="topbar">
+  <div class="container topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span data-i18n="appName">تایمر مطالعه</span>
+    </div>
+
+    <nav class="tabs" aria-label="Sections">
+      {
+        tabs.map((tab) => (
+          <a href={`#${tab.id}`} data-tab={tab.id} class="tab">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={tab.icon} /></svg>
+            <span data-i18n={tab.key} />
+          </a>
+        ))
+      }
+    </nav>
+
+    <div class="topbar-end">
+      <div class="today" aria-live="off">
+        <span id="today-date"></span>
+        <span id="today-clock" class="mono"></span>
+      </div>
+      <button class="icon-btn" id="lang-toggle" type="button" aria-label="Language">EN</button>
+      <button class="icon-btn" id="theme-toggle" type="button" data-i18n-label="theme">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<script>
+  import { ready, update, subscribe } from '../lib/store';
+  import { getLang, jfmt, time } from '../lib/i18n';
+
+  const dateEl = document.getElementById('today-date')!;
+  const clockEl = document.getElementById('today-clock')!;
+
+  function renderClock() {
+    const now = new Date();
+    dateEl.textContent = jfmt(now, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    clockEl.textContent = time(now);
+  }
+
+  ready.then(() => {
+    renderClock();
+    setInterval(renderClock, 15_000);
+    subscribe(renderClock);
+
+    document.getElementById('lang-toggle')!.addEventListener('click', () =>
+      update((d) => void (d.settings.lang = d.settings.lang === 'fa' ? 'en' : 'fa')),
+    );
+    document.getElementById('theme-toggle')!.addEventListener('click', () => {
+      const dark = document.documentElement.dataset.theme === 'dark';
+      update((d) => void (d.settings.theme = dark ? 'light' : 'dark'));
+    });
+    const syncLabel = () => (document.getElementById('lang-toggle')!.textContent = getLang() === 'fa' ? 'EN' : 'فا');
+    subscribe(syncLabel);
+    syncLabel();
+  });
+</script>

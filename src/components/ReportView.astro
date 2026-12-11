@@ -1,0 +1,121 @@
+<section id="view-report" class="view" data-view="report" hidden>
+  <div class="report-head">
+    <div class="week-nav">
+      <button class="icon-btn" id="week-prev" type="button" data-i18n-label="prevWeek"><span class="flip">‹</span></button>
+      <div>
+        <h2 id="week-title"></h2>
+        <button class="link sm" id="week-today" type="button" data-i18n="thisWeek"></button>
+      </div>
+      <button class="icon-btn" id="week-next" type="button" data-i18n-label="nextWeek"><span class="flip">›</span></button>
+    </div>
+    <div class="report-actions no-print">
+      <button class="btn ghost sm" id="export-csv" type="button" data-i18n="exportCsv"></button>
+      <button class="btn ghost sm" id="print-report" type="button" data-i18n="print"></button>
+    </div>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="card">
+    <div class="chart" id="chart"></div>
+  </div>
+
+  <div class="card table-wrap">
+    <table class="report-table" id="report-table"></table>
+  </div>
+</section>
+
+<script>
+  import { ready, getData, subscribe } from '../lib/store';
+  import { toCSV, weekReport } from '../lib/report';
+  import { addDays, formatJ, toJ } from '../lib/jalali';
+  import { dur, getLang, jfmt, num, t } from '../lib/i18n';
+  import { download, h } from '../lib/ui';
+
+  const $ = (id: string) => document.getElementById(id)!;
+  let offset = 0;
+
+  const dayLabel = (d: Date) => jfmt(d, { weekday: 'short' });
+  const SVG = 'http://www.w3.org/2000/svg';
+  const svg = (tag: string, attrs: Record<string, string | number>) => {
+    const el = document.createElementNS(SVG, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  };
+
+  function chart(days: Date[], totals: number[], goal: number) {
+    const W = 700, H = 220, pad = 28, bw = 46;
+    const max = Math.max(goal, ...totals, 3_600_000);
+    const step = (W - pad * 2) / 7;
+    const y = (ms: number) => H - pad - (ms / max) * (H - pad * 2);
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', class: 'bars' });
+    root.append(svg('line', { x1: pad, x2: W - pad, y1: y(goal), y2: y(goal), class: 'goal-line' }));
+    const today = new Date().toDateString();
+    // Draw left→right in LTR, right→left in RTL so Saturday leads.
+    const rtl = document.documentElement.dir === 'rtl';
+    days.forEach((d, i) => {
+      const idx = rtl ? 6 - i : i;
+      const x = pad + idx * step + (step - bw) / 2;
+      const bar = svg('rect', { x, y: y(totals[i]), width: bw, height: Math.max(0, H - pad - y(totals[i])), rx: 4, class: d.toDateString() === today ? 'bar today' : 'bar' });
+      const title = svg('title', {});
+      title.textContent = `${dayLabel(d)} · ${dur(totals[i])}`;
+      bar.append(title);
+      const label = svg('text', { x: x + bw / 2, y: H - 8, class: 'axis' });
+      label.textContent = dayLabel(d);
+      const value = svg('text', { x: x + bw / 2, y: y(totals[i]) - 6, class: 'value' });
+      value.textContent = totals[i] ? dur(totals[i]) : '';
+      root.append(bar, label, value);
+    });
+    return root;
+  }
+
+  function render() {
+    const d = getData();
+    const r = weekReport(d, addDays(new Date(), offset * 7));
+    const end = addDays(r.start, 6);
+    $('week-title').textContent = `${jfmt(r.start, { day: 'numeric', month: 'long' })} – ${jfmt(end, { day: 'numeric', month: 'long', year: 'numeric' })}`;
+    ($('week-next') as HTMLButtonElement).disabled = offset >= 0;
+    $('week-today').hidden = offset === 0;
+
+    const reviewed = r.plans.done + r.plans.partial + r.plans.missed;
+    const rate = reviewed ? Math.round(((r.plans.done + r.plans.partial * 0.5) / reviewed) * 100) : null;
+    const stat = (label: string, value: string, sub = '') => h('div', { class: 'card stat' }, h('span', { class: 'muted sm' }, label), h('strong', {}, value), sub ? h('span', { class: 'muted sm' }, sub) : null);
+    $('stats').replaceChildren(
+      stat(t('total'), dur(r.total)),
+      stat(t('dailyAvg'), dur(r.avg)),
+      stat(t('bestDay'), r.best ? dur(r.best.ms) : '—', r.best ? jfmt(r.best.day, { weekday: 'long' }) : ''),
+      stat(t('planRate'), rate == null ? '—' : `${num(rate)}${getLang() === 'fa' ? '٪' : '%'}`, `${num(r.plans.done)} / ${num(r.plans.total)}`),
+      stat(t('streak'), t('days', { n: num(r.streak) })),
+    );
+
+    $('chart').replaceChildren(chart(r.days, r.dayTotals, d.settings.dailyGoalMin * 60_000));
+
+    const cell = (ms: number) => h('td', { class: ms ? 'mono' : 'mono muted' }, ms ? dur(ms) : '·');
+    $('report-table').replaceChildren(
+      h('thead', {}, h('tr', {}, h('th', {}, t('subject')), ...r.days.map((day) => h('th', {}, dayLabel(day), h('small', {}, jfmt(day, { day: 'numeric' })))), h('th', {}, t('total')))),
+      h(
+        'tbody',
+        {},
+        ...(r.rows.length
+          ? r.rows.map((row) => h('tr', {}, h('th', {}, h('span', { class: 'dot', style: `background:${row.subject.color}` }), row.subject.name), ...row.perDay.map(cell), h('td', { class: 'mono strong' }, dur(row.total))))
+          : [h('tr', {}, h('td', { colspan: '9', class: 'empty muted' }, t('noData')))]),
+      ),
+      h('tfoot', {}, h('tr', {}, h('th', {}, t('total')), ...r.dayTotals.map(cell), h('td', { class: 'mono strong' }, dur(r.total)))),
+    );
+
+    $('export-csv').onclick = () =>
+      download(`study-report-${formatJ(toJ(r.start), '-')}.csv`, toCSV(r, r.days.map((x) => `${dayLabel(x)} ${formatJ(toJ(x))}`), t('total'), t('subject')), 'text/csv;charset=utf-8');
+  }
+
+  ready.then(() => {
+    render();
+    subscribe(render);
+    $('week-prev').onclick = () => (offset--, render());
+    $('week-next').onclick = () => (offset = Math.min(0, offset + 1), render());
+    $('week-today').onclick = () => ((offset = 0), render());
+    $('print-report').onclick = () => {
+      location.hash = '#report';
+      setTimeout(print, 50);
+    };
+  });
+</script>

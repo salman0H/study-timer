@@ -1,0 +1,227 @@
+---
+const numbers = [
+  { key: 'focusMin', min: 5, max: 180 },
+  { key: 'breakMin', min: 1, max: 60 },
+  { key: 'longBreakMin', min: 1, max: 90 },
+  { key: 'longEvery', min: 2, max: 10 },
+  { key: 'countdownMin', min: 1, max: 600 },
+  { key: 'dailyGoalMin', min: 15, max: 960 },
+];
+---
+
+<section id="view-settings" class="view" data-view="settings" hidden>
+  <div class="settings-layout">
+    <div class="card">
+      <div class="card-head"><h3 data-i18n="subjects"></h3></div>
+      <form id="subject-form" class="row">
+        <input name="name" required maxlength="60" data-i18n-ph="subjectPh" autocomplete="off" />
+        <button class="btn primary" type="submit" data-i18n="add"></button>
+      </form>
+      <ul class="subject-list" id="subject-list"></ul>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 data-i18n="timerSettings"></h3></div>
+      <div class="grid-2" id="number-settings">
+        {
+          numbers.map((n) => (
+            <label class="field">
+              <span data-i18n={n.key} />
+              <input type="number" name={n.key} min={n.min} max={n.max} inputmode="numeric" />
+            </label>
+          ))
+        }
+      </div>
+      <label class="switch"><input type="checkbox" name="sound" /><span data-i18n="sound"></span></label>
+      <label class="switch"><input type="checkbox" name="notify" /><span data-i18n="notify"></span></label>
+      <div class="row">
+        <label class="field">
+          <span data-i18n="language"></span>
+          <select name="lang"><option value="fa">فارسی</option><option value="en">English</option></select>
+        </label>
+        <label class="field">
+          <span data-i18n="theme"></span>
+          <select name="theme">
+            <option value="system" data-i18n="system"></option>
+            <option value="light" data-i18n="light"></option>
+            <option value="dark" data-i18n="dark"></option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 data-i18n="data"></h3></div>
+      <h4 data-i18n="fileSync"></h4>
+      <p class="muted sm" id="sync-help"></p>
+      <div class="row wrap" id="sync-actions"></div>
+      <hr />
+      <div class="row wrap">
+        <button class="btn ghost" type="button" id="export-json" data-i18n="exportJson"></button>
+        <button class="btn ghost" type="button" id="import-json" data-i18n="importBackup"></button>
+        <button class="btn danger-ghost" type="button" id="wipe" data-i18n="wipe"></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { ready, getData, subscribe, update, replaceData } from '../lib/store';
+  import { ensureSubject } from '../lib/planner';
+  import { connect, disconnect, fileName, fileSupported, initFileSync, onSyncChange, reconnect, syncStatus, writeFile } from '../lib/filesync';
+  import { normalizeBackup } from '../lib/importer';
+  import { emptyData } from '../lib/model';
+  import { formatJ, toJ } from '../lib/jalali';
+  import { t } from '../lib/i18n';
+  import { ask, confirmDialog, download, h, pickFile, toast } from '../lib/ui';
+  import { enableNotifications } from '../lib/sound';
+  import type { Settings } from '../lib/types';
+
+  const $ = (id: string) => document.getElementById(id)!;
+  const view = $('view-settings');
+  const field = <T extends HTMLElement = HTMLInputElement>(name: string) => view.querySelector(`[name=${name}]`) as T;
+
+  function renderSubjects() {
+    const d = getData();
+    const sorted = [...d.subjects].sort((a, b) => Number(!!a.archived) - Number(!!b.archived));
+    $('subject-list').replaceChildren(
+      ...sorted.map((s) => {
+        const name = h('input', { value: s.name, maxlength: '60', 'aria-label': t('subject') }) as HTMLInputElement;
+        name.onchange = () => name.value.trim() && update((x) => void (x.subjects.find((y) => y.id === s.id)!.name = name.value.trim()));
+        const color = h('input', { type: 'color', value: s.color, 'aria-label': 'color' }) as HTMLInputElement;
+        color.onchange = () => update((x) => void (x.subjects.find((y) => y.id === s.id)!.color = color.value));
+        const arch = h('button', { class: 'btn sm ghost', type: 'button' }, t(s.archived ? 'unarchive' : 'archive'));
+        arch.onclick = () => update((x) => void (x.subjects.find((y) => y.id === s.id)!.archived = !s.archived));
+        const del = h('button', { class: 'icon-btn sm', type: 'button', title: t('delete'), 'aria-label': t('delete') }, '×');
+        del.onclick = async () => {
+          if (!(await confirmDialog(t('deleteSubjectConfirm', { name: s.name }), t('delete'), true))) return;
+          update((x) => {
+            x.subjects = x.subjects.filter((y) => y.id !== s.id);
+            x.sessions = x.sessions.filter((y) => y.subjectId !== s.id);
+            x.plans = x.plans.filter((y) => y.subjectId !== s.id);
+            if (x.settings.subjectId === s.id) x.settings.subjectId = null;
+            if (x.timer?.subjectId === s.id) x.timer = null;
+          });
+        };
+        return h('li', { class: s.archived ? 'archived' : '' }, color, name, arch, del);
+      }),
+    );
+  }
+
+  function renderSettings() {
+    const s = getData().settings;
+    view.querySelectorAll<HTMLInputElement>('#number-settings input').forEach((i) => {
+      if (document.activeElement !== i) i.value = String(s[i.name as keyof Settings]);
+    });
+    field('sound').checked = s.sound;
+    field('notify').checked = s.notify;
+    field<HTMLSelectElement>('lang').value = s.lang;
+    field<HTMLSelectElement>('theme').value = s.theme;
+  }
+
+  function renderSync() {
+    const st = syncStatus();
+    $('sync-help').textContent = st === 'unsupported' ? t('fileSyncNA') : st === 'connected' ? t('connectedTo', { name: fileName() }) : t('fileSyncHelp');
+    const btn = (label: string, fn: () => void, cls = 'btn ghost') => {
+      const b = h('button', { class: cls, type: 'button' }, label);
+      b.onclick = fn;
+      return b;
+    };
+    const actions: HTMLElement[] = [];
+    if (st === 'none') actions.push(btn(t('connectFile'), onConnect, 'btn primary'));
+    if (st === 'needs-permission') actions.push(btn(t('reconnect'), async () => (await reconnect(), writeFile(getData())), 'btn primary'));
+    if (st === 'connected' || st === 'needs-permission') actions.push(btn(t('disconnect'), () => void disconnect()));
+    $('sync-actions').replaceChildren(...actions);
+  }
+
+  async function onConnect() {
+    let text = '';
+    try {
+      text = await connect();
+    } catch {
+      return; // picker cancelled
+    }
+    let fromFile = null;
+    try {
+      fromFile = text.trim() ? normalizeBackup(JSON.parse(text)) : null;
+    } catch {}
+    if (fromFile && (fromFile.sessions.length || fromFile.plans.length)) {
+      const { action } = await ask({
+        title: t('fileHasData'),
+        actions: [
+          { id: 'app', label: t('useApp') },
+          { id: 'file', label: t('useFile'), variant: 'primary' },
+        ],
+      });
+      if (action === 'file') return replaceData(fromFile);
+    }
+    writeFile(getData());
+  }
+
+  function render() {
+    renderSubjects();
+    renderSettings();
+    renderSync();
+  }
+
+  ready.then(async () => {
+    await initFileSync();
+    render();
+    subscribe(render);
+    onSyncChange(renderSync);
+
+    $('subject-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = field('name');
+      const name = input.value.trim();
+      if (!name) return;
+      update((d) => {
+        const id = ensureSubject(d, name);
+        d.settings.subjectId ??= id;
+      });
+      input.value = '';
+    });
+
+    view.querySelectorAll<HTMLInputElement>('#number-settings input').forEach((i) =>
+      i.addEventListener('change', () => {
+        const v = Math.round(Number(i.value));
+        const ok = v >= Number(i.min) && v <= Number(i.max);
+        update((d) => {
+          if (ok) (d.settings as unknown as Record<string, number>)[i.name] = v;
+          // Apply new lengths to an idle timer immediately.
+          if (d.timer && d.timer.status !== 'running' && d.timer.elapsed === 0) d.timer = null;
+        });
+      }),
+    );
+    field('sound').addEventListener('change', () => update((d) => void (d.settings.sound = field('sound').checked)));
+    field('notify').addEventListener('change', async () => {
+      const on = field('notify').checked && (await enableNotifications());
+      update((d) => void (d.settings.notify = on));
+    });
+    field('lang').addEventListener('change', () => update((d) => void (d.settings.lang = field<HTMLSelectElement>('lang').value as Settings['lang'])));
+    field('theme').addEventListener('change', () => update((d) => void (d.settings.theme = field<HTMLSelectElement>('theme').value as Settings['theme'])));
+
+    $('export-json').addEventListener('click', () => download(`study-data-${formatJ(toJ(new Date()), '-')}.json`, JSON.stringify(getData(), null, 2), 'application/json'));
+    $('import-json').addEventListener('click', async () => {
+      const file = await pickFile('.json,application/json');
+      if (!file) return;
+      let data = null;
+      try {
+        data = normalizeBackup(JSON.parse(await file.text()));
+      } catch {}
+      if (!data) return toast(t('importFail'));
+      if (await confirmDialog(t('restoreConfirm'), t('importBackup'), true)) {
+        replaceData(data);
+        toast(t('restored'));
+      }
+    });
+    $('wipe').addEventListener('click', async () => {
+      if (await confirmDialog(t('wipeConfirm'), t('wipe'), true)) {
+        const fresh = emptyData();
+        fresh.settings = { ...getData().settings, subjectId: null };
+        replaceData(fresh);
+      }
+    });
+    if (!fileSupported) renderSync();
+  });
+</script>

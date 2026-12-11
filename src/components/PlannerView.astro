@@ -1,0 +1,160 @@
+<section id="view-plan" class="view" data-view="plan" hidden>
+  <div class="plan-layout">
+    <div class="card">
+      <div class="card-head">
+        <h3 data-i18n="addPlan"></h3>
+      </div>
+      <form id="plan-form" class="form" novalidate>
+        <div id="plan-form-fields"></div>
+        <button class="btn primary" type="submit" data-i18n="save"></button>
+      </form>
+      <hr />
+      <div class="stack">
+        <button class="btn ghost" type="button" id="plan-import" data-i18n="import"></button>
+        <a class="link sm" id="plan-sample" download data-i18n="sample"></a>
+      </div>
+    </div>
+
+    <div class="stack-lg">
+      <div class="card" id="overdue-card" hidden>
+        <div class="card-head">
+          <h3 data-i18n="overdue"></h3>
+          <button class="btn sm primary" type="button" id="review-all" data-i18n="review"></button>
+        </div>
+        <ul class="plan-list" id="list-overdue"></ul>
+      </div>
+      <div class="card">
+        <ul class="plan-list" id="list-upcoming"></ul>
+      </div>
+      <details class="card">
+        <summary><h3 data-i18n="history"></h3></summary>
+        <ul class="plan-list" id="list-history"></ul>
+      </details>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { ready, getData, subscribe } from '../lib/store';
+  import { addPlans, planState, removePlan, setStatus } from '../lib/planner';
+  import { planFields, readPlanFields, reviewOverdue, reviewPlan } from '../lib/review';
+  import { parseImport } from '../lib/importer';
+  import { setSubject, start, timerOf } from '../lib/engine';
+  import { dayDiff } from '../lib/jalali';
+  import { dur, getLang, jfmt, t, time } from '../lib/i18n';
+  import { h, pickFile, toast } from '../lib/ui';
+  import type { Plan } from '../lib/types';
+
+  const $ = (id: string) => document.getElementById(id)!;
+  ($('plan-sample') as HTMLAnchorElement).href = `${import.meta.env.BASE_URL.replace(/\/?$/, '/')}samples/schedule.json`;
+
+  function resetForm() {
+    const s = new Date();
+    s.setHours(s.getHours() + 1, 0, 0, 0);
+    $('plan-form-fields').replaceChildren(planFields(s, new Date(s.getTime() + 2 * 3_600_000), true));
+  }
+
+  function item(p: Plan, now: number) {
+    const d = getData();
+    const s = d.subjects.find((x) => x.id === p.subjectId);
+    const state = planState(p, now);
+    const rel =
+      state === 'upcoming' ? t('startsIn', { t: dur(p.start - now) }) : state === 'active' ? t('endsIn', { t: dur(p.end - now) }) : t(state === 'overdue' ? 'overdue' : state);
+    const actions = h('div', { class: 'item-actions' });
+    if (state === 'active' || state === 'upcoming') {
+      const b = h('button', { class: 'btn sm', type: 'button' }, t('startStudy'));
+      b.onclick = () => {
+        setSubject(p.subjectId);
+        if (timerOf().status !== 'running') start();
+        location.hash = '#timer';
+      };
+      actions.append(b);
+    }
+    if (state === 'overdue') {
+      const b = h('button', { class: 'btn sm primary', type: 'button' }, t('review'));
+      b.onclick = () => reviewPlan(p);
+      actions.append(b);
+    }
+    if (['done', 'partial', 'missed', 'dropped'].includes(state)) {
+      const b = h('button', { class: 'btn sm ghost', type: 'button' }, t('pending'));
+      b.onclick = () => setStatus(p.id, 'pending');
+      actions.append(b);
+    }
+    const del = h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': t('delete'), title: t('delete') }, '×');
+    del.onclick = () => removePlan(p.id);
+    actions.append(del);
+
+    return h(
+      'li',
+      { class: `plan-item ${state}` },
+      h('span', { class: 'dot', style: `background:${s?.color ?? 'var(--border)'}` }),
+      h(
+        'div',
+        { class: 'grow' },
+        h('div', {}, h('strong', {}, s?.name ?? '—'), p.title ? h('span', { class: 'muted' }, ` · ${p.title}`) : null),
+        h('div', { class: 'muted sm' }, `${jfmt(p.start, { weekday: 'short', day: 'numeric', month: 'short' })} · `, h('span', { class: 'mono' }, `${time(p.start)}–${time(p.end)}`), ` · ${rel}`),
+      ),
+      actions,
+    );
+  }
+
+  function group(label: string, plans: Plan[], now: number) {
+    return plans.length ? [h('li', { class: 'group-label' }, label), ...plans.map((p) => item(p, now))] : [];
+  }
+
+  function render() {
+    const d = getData();
+    const now = Date.now();
+    const today = new Date();
+    const by = (a: Plan, b: Plan) => a.start - b.start;
+    const overdue = d.plans.filter((p) => planState(p, now) === 'overdue').sort(by);
+    const upcoming = d.plans.filter((p) => ['active', 'upcoming'].includes(planState(p, now))).sort(by);
+    const history = d.plans.filter((p) => p.status !== 'pending').sort((a, b) => b.start - a.start).slice(0, 50);
+    const diff = (p: Plan) => dayDiff(new Date(p.start), today);
+
+    $('overdue-card').hidden = !overdue.length;
+    $('list-overdue').replaceChildren(...overdue.map((p) => item(p, now)));
+    $('list-upcoming').replaceChildren(
+      ...group(t('now'), upcoming.filter((p) => planState(p, now) === 'active'), now),
+      ...group(t('today'), upcoming.filter((p) => planState(p, now) === 'upcoming' && diff(p) === 0), now),
+      ...group(t('tomorrow'), upcoming.filter((p) => diff(p) === 1), now),
+      ...group(t('later'), upcoming.filter((p) => diff(p) > 1), now),
+    );
+    if (!upcoming.length) $('list-upcoming').append(h('li', { class: 'empty muted' }, t('nothingPlanned')));
+    $('list-history').replaceChildren(...history.map((p) => item(p, now)));
+  }
+
+  ready.then(() => {
+    resetForm();
+    render();
+    let lang = getLang();
+    subscribe(() => {
+      render();
+      if (lang !== getLang()) {
+        lang = getLang();
+        resetForm();
+      }
+    });
+    setInterval(render, 60_000);
+
+    $('plan-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const f = readPlanFields($('plan-form'));
+      if (!f || !f.subject) return toast(t('invalidPlan'));
+      addPlans([f]);
+      toast(t('saved'));
+      resetForm();
+    });
+
+    $('plan-import').addEventListener('click', async () => {
+      const file = await pickFile('.json,.ics,application/json,text/calendar');
+      if (!file) return;
+      const res = parseImport(await file.text(), file.name);
+      if (!res) return toast(t('importFail'));
+      if (res.kind === 'plans') toast(t('imported', { n: addPlans(res.items) }));
+      else toast(t('imported', { n: addPlans(res.data.plans.map((p) => ({ ...p, subject: res.data.subjects.find((s) => s.id === p.subjectId)?.name ?? '?' }))) }));
+    });
+
+    $('review-all').addEventListener('click', reviewOverdue);
+  });
+</script>

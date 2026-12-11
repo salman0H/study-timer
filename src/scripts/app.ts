@@ -1,0 +1,106 @@
+/** App shell: routing, language/theme, shortcuts, tick loop and background checks. */
+import { gsap } from 'gsap';
+import { ready, getData, subscribe, refresh } from '../lib/store';
+import { onPhaseEnd, reset, resolveGap, skip, tick, timerOf, toggle } from '../lib/engine';
+import { applyLang, dur, t, time } from '../lib/i18n';
+import { applyTheme } from '../lib/theme';
+import { keepAwake } from '../lib/wakelock';
+import { chime, notify } from '../lib/sound';
+import { ask, confirmDialog } from '../lib/ui';
+import { reviewOverdue } from '../lib/review';
+import { overdue } from '../lib/planner';
+
+const TABS = ['timer', 'plan', 'report', 'settings'];
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function route() {
+  const id = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'timer';
+  document.querySelectorAll<HTMLElement>('[data-view]').forEach((v) => {
+    const show = v.dataset.view === id;
+    if (show && v.hidden && !reduced) gsap.fromTo(v, { opacity: 0, y: 6 }, { opacity: 1, y: 0, duration: 0.25, ease: 'power2.out' });
+    v.hidden = !show;
+  });
+  document.querySelectorAll<HTMLElement>('[data-tab]').forEach((a) => a.setAttribute('aria-current', String(a.dataset.tab === id)));
+}
+
+const dialogOpen = () => !!document.querySelector<HTMLDialogElement>('#app-dialog')?.open;
+const typing = (e: Event) => (e.target as HTMLElement).closest('input, textarea, select, [contenteditable]');
+
+function shortcuts(e: KeyboardEvent) {
+  if (e.metaKey || e.ctrlKey || e.altKey || dialogOpen() || typing(e)) return;
+  // e.code works on any keyboard layout (Persian included).
+  switch (e.code) {
+    case 'Space':
+      // Also blocks the native "click focused button" so Space never hits Reset by accident.
+      e.preventDefault();
+      if (!e.repeat) toggle();
+      break;
+    case 'KeyF':
+      document.dispatchEvent(new CustomEvent('focus-view'));
+      break;
+    case 'Escape':
+      document.dispatchEvent(new CustomEvent('focus-close'));
+      break;
+    case 'KeyR':
+      void confirmDialog(t('confirmReset'), t('reset'), true).then((ok) => ok && reset());
+      break;
+    case 'KeyN':
+      skip();
+      break;
+  }
+}
+
+let asking = false;
+async function handleGap(gap: { gapFrom: number; gapTo: number }) {
+  if (asking) return;
+  asking = true;
+  const { action } = await ask({
+    title: t('sleepTitle'),
+    body: t('sleepBody', { from: time(gap.gapFrom), to: time(gap.gapTo), dur: dur(gap.gapTo - gap.gapFrom) }),
+    actions: [
+      { id: 'discard', label: t('discard') },
+      { id: 'keep', label: t('countIt'), variant: 'primary' },
+    ],
+  });
+  resolveGap(gap.gapFrom, gap.gapTo, action === 'keep');
+  asking = false;
+}
+
+function heartbeat() {
+  const gap = tick();
+  if (gap) void handleGap(gap);
+}
+
+ready.then(() => {
+  let lang = '';
+  let theme = '';
+  subscribe(
+    (d) => {
+      if (d.settings.lang !== lang) applyLang((lang = d.settings.lang));
+      if (d.settings.theme !== theme) applyTheme((theme = d.settings.theme) as typeof d.settings.theme);
+      keepAwake(timerOf(d).status === 'running');
+    },
+    { early: true },
+  );
+  refresh();
+  route();
+  addEventListener('hashchange', route);
+  addEventListener('keydown', shortcuts);
+  addEventListener('keyup', (e) => e.code === 'Space' && !typing(e) && !dialogOpen() && e.preventDefault());
+
+  onPhaseEnd(({ phase }) => {
+    const s = getData().settings;
+    if (s.sound) chime();
+    if (s.notify) notify(t('phaseDone', { phase: t(phase) }), t('appName'));
+  });
+
+  // Ticks are cheap; real time comes from timestamps, so throttling is harmless.
+  heartbeat();
+  setInterval(heartbeat, 1000);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && heartbeat());
+
+  // Ask about finished plans when the app opens and whenever we are not studying.
+  const maybeReview = () => timerOf().status !== 'running' && overdue().length && void reviewOverdue();
+  setTimeout(maybeReview, 600);
+  setInterval(maybeReview, 60_000);
+});

@@ -1,0 +1,45 @@
+---
+import '@fontsource-variable/inter';
+import '@fontsource-variable/vazirmatn';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles/global.css';
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+---
+
+<!doctype html>
+<html lang="fa" dir="rtl" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="description" content="A calm bilingual study timer with a Jalali planner and weekly reports." />
+    <meta name="theme-color" content="#f7f6f3" />
+    <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
+    <link rel="manifest" href={`${base}manifest.webmanifest`} />
+    <title>Study Timer</title>
+    <!-- Apply saved language/theme before first paint (no flash). -->
+    <script is:inline>
+      (() => {
+        const l = localStorage.getItem('st-lang') || 'fa';
+        const p = localStorage.getItem('st-theme') || 'system';
+        const dark = p === 'dark' || (p === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+        const r = document.documentElement;
+        r.lang = l;
+        r.dir = l === 'fa' ? 'rtl' : 'ltr';
+        r.dataset.theme = dark ? 'dark' : 'light';
+      })();
+    </script>
+  </head>
+  <body>
+    <slot />
+    <dialog id="app-dialog">
+      <h2 class="dialog-title"></h2>
+      <div class="dialog-body"></div>
+      <div class="dialog-actions"></div>
+    </dialog>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+    <script is:inline define:vars={{ base }}>
+      if ('serviceWorker' in navigator && location.hostname !== 'localhost') navigator.serviceWorker.register(base + 'sw.js');
+    </script>
+  </body>
+</html>

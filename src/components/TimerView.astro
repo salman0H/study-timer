@@ -1,0 +1,188 @@
+---
+const modes = ['stopwatch', 'pomodoro', 'countdown'];
+---
+
+<section id="view-timer" class="view" data-view="timer">
+  <div class="timer-layout">
+    <div class="card timer-card">
+      <div class="segmented" role="tablist" id="mode-switch">
+        {modes.map((m) => <button type="button" role="tab" data-mode={m} data-i18n={m} />)}
+      </div>
+
+      <label class="subject-picker">
+        <span class="dot" id="subject-dot"></span>
+        <select id="subject-select" data-i18n-label="subject"></select>
+      </label>
+
+      <div class="dial" id="dial">
+        <svg viewBox="0 0 200 200" class="ring" aria-hidden="true">
+          <circle cx="100" cy="100" r="92" class="ring-track"></circle>
+          <circle cx="100" cy="100" r="92" class="ring-progress" id="ring-progress" pathLength="1"></circle>
+        </svg>
+        <div class="dial-center">
+          <span class="phase" id="phase-label"></span>
+          <output class="time mono" id="time-display" dir="ltr">00:00</output>
+          <span class="cycle muted" id="cycle-label"></span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button class="btn ghost" id="btn-reset" type="button" data-i18n="reset"></button>
+        <button class="btn primary lg" id="btn-toggle" type="button"></button>
+        <button class="btn ghost" id="btn-skip" type="button" data-i18n="skip"></button>
+      </div>
+      <div class="controls">
+        <button class="btn ghost sm" id="btn-focus" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path></svg>
+          <span data-i18n="focusView"></span>
+        </button>
+      </div>
+
+      <p class="hint muted"><kbd>Space</kbd> · <span data-i18n="hintKeys"></span></p>
+      <p class="awake muted" id="awake-status"></p>
+    </div>
+
+    <aside class="side">
+      <div class="card">
+        <div class="card-head">
+          <h3 data-i18n="todayTotal"></h3>
+          <span class="mono muted" id="goal-label"></span>
+        </div>
+        <div class="big-number" id="today-total"></div>
+        <div class="bar"><span id="goal-bar"></span></div>
+        <ul class="subject-split" id="today-split"></ul>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3 data-i18n="upNext"></h3>
+          <a href="#plan" class="link sm" data-i18n="navPlan"></a>
+        </div>
+        <ul class="agenda" id="today-agenda"></ul>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<script>
+  import { ready, getData, subscribe } from '../lib/store';
+  import { elapsedOf, remainingOf, reset, setMode, setSubject, skip, timerOf, toggle } from '../lib/engine';
+  import { clock, dur, t, time } from '../lib/i18n';
+  import { allSessions, dayTotal } from '../lib/report';
+  import { planState } from '../lib/planner';
+  import { confirmDialog, h } from '../lib/ui';
+  import { onWakeChange, wakeSupported } from '../lib/wakelock';
+  import type { Mode } from '../lib/types';
+
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const select = $<HTMLSelectElement>('subject-select');
+  const ring = $<SVGCircleElement & HTMLElement>('ring-progress');
+
+  function renderSubjects() {
+    const d = getData();
+    const t0 = timerOf(d);
+    const active = d.subjects.filter((s) => !s.archived);
+    select.replaceChildren(
+      h('option', { value: '' }, active.length ? t('noSubject') : t('addSubjectFirst')),
+      ...active.map((s) => h('option', { value: s.id, selected: s.id === (t0.subjectId ?? d.settings.subjectId) }, s.name)),
+    );
+    $('subject-dot').style.background = d.subjects.find((s) => s.id === select.value)?.color ?? 'var(--border)';
+  }
+
+  /** Runs on every animation frame while visible — cheap DOM writes only. */
+  function renderTime() {
+    const tm = timerOf();
+    const remaining = remainingOf(tm);
+    const shown = remaining ?? elapsedOf(tm);
+    $('time-display').textContent = clock(shown);
+    const progress = tm.target ? 1 - (remaining ?? 0) / tm.target : (elapsedOf(tm) % 3_600_000) / 3_600_000;
+    ring.style.strokeDashoffset = String(1 - progress);
+  }
+
+  function render() {
+    const d = getData();
+    const tm = timerOf(d);
+    document.querySelectorAll<HTMLButtonElement>('#mode-switch [data-mode]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === tm.mode)));
+    const running = tm.status === 'running';
+    $('btn-toggle').textContent = running ? t('pause') : tm.elapsed > 0 ? t('resume') : t('start');
+    $('btn-skip').hidden = tm.mode !== 'pomodoro';
+    $('phase-label').textContent = tm.mode === 'pomodoro' ? t(tm.phase) : t(tm.mode);
+    $('cycle-label').textContent = tm.mode === 'pomodoro' ? `#${tm.cycle + (tm.phase === 'focus' ? 1 : 0)}` : '';
+    document.body.dataset.timer = tm.status;
+    document.body.dataset.phase = tm.phase;
+    renderSubjects();
+    renderTime();
+
+    // Today summary
+    const today = dayTotal(d, new Date());
+    const goal = d.settings.dailyGoalMin * 60_000;
+    $('today-total').textContent = dur(today);
+    $('goal-label').textContent = `${t('goal')}: ${dur(goal)}`;
+    $('goal-bar').style.width = `${Math.min(100, (today / goal) * 100)}%`;
+    const start = new Date().setHours(0, 0, 0, 0);
+    const sessions = allSessions(d);
+    const bySubject = d.subjects
+      .map((s) => ({ s, ms: sessions.filter((x) => x.subjectId === s.id).reduce((a, x) => a + Math.max(0, x.end - Math.max(start, x.start)), 0) }))
+      .filter((x) => x.ms > 0)
+      .sort((a, b) => b.ms - a.ms);
+    $('today-split').replaceChildren(
+      ...bySubject.map(({ s, ms }) => h('li', {}, h('span', { class: 'dot', style: `background:${s.color}` }), h('span', {}, s.name), h('span', { class: 'mono muted' }, dur(ms)))),
+    );
+
+    // Agenda: active + upcoming within 24h
+    const now = Date.now();
+    const soon = d.plans
+      .filter((p) => ['active', 'upcoming'].includes(planState(p, now)) && p.start < now + 86_400_000)
+      .sort((a, b) => a.start - b.start)
+      .slice(0, 5);
+    $('today-agenda').replaceChildren(
+      ...(soon.length
+        ? soon.map((p) => {
+            const s = d.subjects.find((x) => x.id === p.subjectId);
+            return h(
+              'li',
+              { class: planState(p, now) },
+              h('span', { class: 'dot', style: `background:${s?.color}` }),
+              h('span', { class: 'grow' }, s?.name ?? '', p.title ? h('small', { class: 'muted' }, ` · ${p.title}`) : null),
+              h('span', { class: 'mono muted' }, `${time(p.start)}–${time(p.end)}`),
+            );
+          })
+        : [h('li', { class: 'empty muted' }, t('nothingPlanned'))]),
+    );
+  }
+
+  ready.then(() => {
+    render();
+    subscribe(render);
+
+    $('btn-toggle').addEventListener('click', toggle);
+    $('btn-skip').addEventListener('click', skip);
+    $('btn-reset').addEventListener('click', async () => (await confirmDialog(t('confirmReset'), t('reset'), true)) && reset());
+    $('btn-focus').addEventListener('click', () => document.dispatchEvent(new CustomEvent('focus-view')));
+    select.addEventListener('change', () => setSubject(select.value || null));
+    $('mode-switch').addEventListener('click', async (e) => {
+      const mode = (e.target as HTMLElement).closest<HTMLElement>('[data-mode]')?.dataset.mode as Mode | undefined;
+      const tm = timerOf();
+      if (!mode || mode === tm.mode) return;
+      if (tm.status === 'running' && !(await confirmDialog(t('confirmMode'), t(mode)))) return;
+      setMode(mode);
+    });
+
+    const awake = $('awake-status');
+    let wakeActive = false;
+    const showAwake = () =>
+      (awake.textContent = !wakeSupported ? t('awakeNA') : timerOf().status === 'running' ? t(wakeActive ? 'awakeOn' : 'awakeOff') : '');
+    onWakeChange((on) => {
+      wakeActive = on;
+      showAwake();
+    });
+    subscribe(showAwake);
+    // Keep today's totals live while studying.
+    setInterval(() => timerOf().status === 'running' && render(), 30_000);
+
+    const loop = () => {
+      if (document.visibilityState === 'visible') renderTime();
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  });
+</script>
