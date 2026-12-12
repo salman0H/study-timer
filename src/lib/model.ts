@@ -18,6 +18,8 @@ export const defaultSettings = (): Settings => ({
   subjectId: null,
   sound: true,
   notify: false,
+  enableCognitivePrompts: true,
+  spacingIntervalsDays: [1, 3, 7, 14],
 });
 
 export const emptyData = (): AppData => ({

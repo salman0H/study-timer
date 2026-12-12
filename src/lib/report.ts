@@ -1,4 +1,4 @@
-import type { AppData, Session, Subject } from './types';
+import type { AppData, Session, StudyTechnique, Subject } from './types';
 import { addDays, startOfDay, startOfWeek } from './jalali';
 
 export interface WeekRow {
@@ -17,15 +17,29 @@ export interface WeekReport {
   best: { day: Date; ms: number } | null;
   plans: { done: number; partial: number; missed: number; total: number };
   streak: number;
+  /** Percentage of technique-tagged study time spent on active methods (everything except passive_read). */
+  activeShare: number | null;
+  taggedMs: number;
 }
 
 const overlap = (s: number, e: number, a: number, b: number) => Math.max(0, Math.min(e, b) - Math.max(s, a));
+const isActiveTechnique = (tech: StudyTechnique) => tech !== 'passive_read';
 
 /** Saved sessions plus the segment that is running right now. */
 export function allSessions(d: AppData): Session[] {
   const t = d.timer;
   if (t?.status !== 'running' || t.segStart == null || t.phase !== 'focus' || !t.subjectId) return d.sessions;
-  return [...d.sessions, { id: 'live', subjectId: t.subjectId, start: t.segStart, end: Date.now(), mode: t.mode }];
+  return [
+    ...d.sessions,
+    {
+      id: 'live',
+      subjectId: t.subjectId,
+      start: t.segStart,
+      end: Date.now(),
+      mode: t.mode,
+      ...(t.technique ? { technique: t.technique } : {}),
+    },
+  ];
 }
 
 /** Study ms per day for any range; sessions crossing midnight are split. */
@@ -57,6 +71,16 @@ export function weekReport(d: AppData, ref: Date | number): WeekReport {
   const elapsedDays = Math.min(7, Math.max(1, Math.ceil((Math.min(Date.now(), end) - start.getTime()) / 86_400_000)));
   const bestIdx = dayTotals.indexOf(Math.max(...dayTotals));
 
+  let taggedMs = 0;
+  let activeMs = 0;
+  for (const s of sessions) {
+    if (!s.technique) continue;
+    const ms = overlap(s.start, s.end, start.getTime(), end);
+    if (ms <= 0) continue;
+    taggedMs += ms;
+    if (isActiveTechnique(s.technique)) activeMs += ms;
+  }
+
   const weekPlans = d.plans.filter((p) => p.start >= start.getTime() && p.start < end && p.status !== 'dropped');
   const count = (st: string) => weekPlans.filter((p) => p.status === st).length;
 
@@ -79,6 +103,8 @@ export function weekReport(d: AppData, ref: Date | number): WeekReport {
     best: total > 0 ? { day: days[bestIdx], ms: dayTotals[bestIdx] } : null,
     plans: { done: count('done'), partial: count('partial'), missed: count('missed'), total: weekPlans.length },
     streak,
+    activeShare: taggedMs > 0 ? Math.round((activeMs / taggedMs) * 100) : null,
+    taggedMs,
   };
 }
 

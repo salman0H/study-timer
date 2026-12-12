@@ -21,7 +21,7 @@
   </div>
 
   <div class="card table-wrap">
-    <table class="report-table" id="report-table"></table>
+    <table class="report-table" id="report-table" dir="ltr"></table>
   </div>
 </section>
 
@@ -51,11 +51,9 @@
     const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', class: 'bars' });
     root.append(svg('line', { x1: pad, x2: W - pad, y1: y(goal), y2: y(goal), class: 'goal-line' }));
     const today = new Date().toDateString();
-    // Draw left→right in LTR, right→left in RTL so Saturday leads.
-    const rtl = document.documentElement.dir === 'rtl';
+    // Always order weekdays Saturday → Friday from left to right in both locales.
     days.forEach((d, i) => {
-      const idx = rtl ? 6 - i : i;
-      const x = pad + idx * step + (step - bw) / 2;
+      const x = pad + i * step + (step - bw) / 2;
       const bar = svg('rect', { x, y: y(totals[i]), width: bw, height: Math.max(0, H - pad - y(totals[i])), rx: 4, class: d.toDateString() === today ? 'bar today' : 'bar' });
       const title = svg('title', {});
       title.textContent = `${dayLabel(d)} · ${dur(totals[i])}`;
@@ -77,14 +75,17 @@
     ($('week-next') as HTMLButtonElement).disabled = offset >= 0;
     $('week-today').hidden = offset === 0;
 
+    const pct = getLang() === 'fa' ? '٪' : '%';
     const reviewed = r.plans.done + r.plans.partial + r.plans.missed;
     const rate = reviewed ? Math.round(((r.plans.done + r.plans.partial * 0.5) / reviewed) * 100) : null;
-    const stat = (label: string, value: string, sub = '') => h('div', { class: 'card stat' }, h('span', { class: 'muted sm' }, label), h('strong', {}, value), sub ? h('span', { class: 'muted sm' }, sub) : null);
+    const stat = (label: string, value: string, sub = '') =>
+      h('div', { class: 'card stat' }, h('span', { class: 'muted sm' }, label), h('strong', {}, value), sub ? h('span', { class: 'muted sm' }, sub) : null);
     $('stats').replaceChildren(
       stat(t('total'), dur(r.total)),
       stat(t('dailyAvg'), dur(r.avg)),
       stat(t('bestDay'), r.best ? dur(r.best.ms) : '—', r.best ? jfmt(r.best.day, { weekday: 'long' }) : ''),
-      stat(t('planRate'), rate == null ? '—' : `${num(rate)}${getLang() === 'fa' ? '٪' : '%'}`, `${num(r.plans.done)} / ${num(r.plans.total)}`),
+      stat(t('planRate'), rate == null ? '—' : `${num(rate)}${pct}`, `${num(r.plans.done)} / ${num(r.plans.total)}`),
+      stat(t('activeStudy'), r.activeShare == null ? '—' : `${num(r.activeShare)}${pct}`, r.taggedMs ? t('taggedBasis', { t: dur(r.taggedMs) }) : ''),
       stat(t('streak'), t('days', { n: num(r.streak) })),
     );
 
@@ -92,15 +93,33 @@
 
     const cell = (ms: number) => h('td', { class: ms ? 'mono' : 'mono muted' }, ms ? dur(ms) : '·');
     $('report-table').replaceChildren(
-      h('thead', {}, h('tr', {}, h('th', {}, t('subject')), ...r.days.map((day) => h('th', {}, dayLabel(day), h('small', {}, jfmt(day, { day: 'numeric' })))), h('th', {}, t('total')))),
+      h(
+        'thead',
+        {},
+        h(
+          'tr',
+          {},
+          h('th', {}, h('span', { dir: 'auto' }, t('subject'))),
+          ...r.days.map((day) => h('th', {}, h('span', { dir: 'auto' }, dayLabel(day)), h('small', {}, jfmt(day, { day: 'numeric' })))),
+          h('th', {}, h('span', { dir: 'auto' }, t('total'))),
+        ),
+      ),
       h(
         'tbody',
         {},
         ...(r.rows.length
-          ? r.rows.map((row) => h('tr', {}, h('th', {}, h('span', { class: 'dot', style: `background:${row.subject.color}` }), row.subject.name), ...row.perDay.map(cell), h('td', { class: 'mono strong' }, dur(row.total))))
-          : [h('tr', {}, h('td', { colspan: '9', class: 'empty muted' }, t('noData')))]),
+          ? r.rows.map((row) =>
+              h(
+                'tr',
+                {},
+                h('th', {}, h('span', { class: 'dot', style: `background:${row.subject.color}` }), h('span', { dir: 'auto' }, row.subject.name)),
+                ...row.perDay.map(cell),
+                h('td', { class: 'mono strong' }, dur(row.total)),
+              ),
+            )
+          : [h('tr', {}, h('td', { colspan: '9', class: 'empty muted' }, h('span', { dir: 'auto' }, t('noData'))))]),
       ),
-      h('tfoot', {}, h('tr', {}, h('th', {}, t('total')), ...r.dayTotals.map(cell), h('td', { class: 'mono strong' }, dur(r.total)))),
+      h('tfoot', {}, h('tr', {}, h('th', {}, h('span', { dir: 'auto' }, t('total'))), ...r.dayTotals.map(cell), h('td', { class: 'mono strong' }, dur(r.total)))),
     );
 
     $('export-csv').onclick = () =>

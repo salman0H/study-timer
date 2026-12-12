@@ -6,12 +6,63 @@
       </div>
       <form id="plan-form" class="form" novalidate>
         <div id="plan-form-fields"></div>
+
+        <div class="row">
+          <label class="field">
+            <span data-i18n="planKind"></span>
+            <select id="plan-kind" name="kind">
+              <option value="initial" data-i18n="kindInitial"></option>
+              <option value="review" data-i18n="kindReview"></option>
+            </select>
+          </label>
+          <label class="field">
+            <span data-i18n="technique"></span>
+            <select id="plan-technique" name="technique">
+              <option value="" data-i18n="techniqueNone"></option>
+              <option value="retrieval" data-i18n="tech_retrieval"></option>
+              <option value="spaced_review" data-i18n="tech_spaced_review"></option>
+              <option value="interleaved" data-i18n="tech_interleaved"></option>
+              <option value="self_explain" data-i18n="tech_self_explain"></option>
+              <option value="elaboration" data-i18n="tech_elaboration"></option>
+              <option value="dual_coding" data-i18n="tech_dual_coding"></option>
+              <option value="passive_read" data-i18n="tech_passive_read"></option>
+            </select>
+          </label>
+        </div>
+        <p class="field-hint muted tech-inline-hint" id="plan-tech-guide" hidden></p>
+
+        <details class="plan-details" id="plan-details">
+          <summary class="sm muted" data-i18n="studyDetails"></summary>
+          <div class="plan-fields">
+            <label class="field">
+              <span data-i18n="examDate"></span>
+              <input id="plan-exam-date" name="examDate" inputmode="numeric" dir="ltr" placeholder="1405/10/15" autocomplete="off" />
+              <span class="field-hint muted" data-i18n="examDateHint"></span>
+            </label>
+            <label class="field">
+              <span data-i18n="chunksLabel"></span>
+              <textarea id="plan-chunks" name="chunks" rows="3" data-i18n-ph="chunksPh"></textarea>
+              <span class="field-hint muted" data-i18n="chunksHint"></span>
+            </label>
+          </div>
+        </details>
+
+        <label class="switch sm" id="plan-suggest-wrap">
+          <input type="checkbox" id="plan-suggest-spacing" checked />
+          <span data-i18n="suggestSpacing"></span>
+        </label>
+
         <button class="btn primary" type="submit" data-i18n="save"></button>
       </form>
       <hr />
-      <div class="stack">
+      <div class="stack calendar-actions">
+        <h4 data-i18n="calendarSync"></h4>
+        <button class="btn" type="button" id="plan-gcal">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><path d="M16 2v4M8 2v4M3 10h18"></path></svg>
+          <span id="plan-gcal-label" data-i18n="connectGCal"></span>
+        </button>
+        <button class="btn ghost" type="button" id="plan-free-slots" data-i18n="gcalFileFallback"></button>
         <button class="btn ghost" type="button" id="plan-import" data-i18n="import"></button>
-        <button class="btn ghost" type="button" id="plan-free-slots" data-i18n="freeSlots"></button>
         <a class="link sm" id="plan-sample" download data-i18n="sample"></a>
       </div>
     </div>
@@ -36,23 +87,338 @@
 </section>
 
 <script>
-  import { ready, getData, subscribe } from '../lib/store';
-  import { addPlans, planState, removePlan, setStatus } from '../lib/planner';
+  import { ready, getData, subscribe, update } from '../lib/store';
+  import {
+    addPlan,
+    addPlans,
+    findSubjectByName,
+    planState,
+    removePlan,
+    setStatus,
+    setSubjectExamDate,
+    suggestReviews,
+    togglePlanChunk,
+  } from '../lib/planner';
   import { planFields, readPlanFields, reviewOverdue, reviewPlan } from '../lib/review';
   import { findFreeSlots, parseICS, parseImport } from '../lib/importer';
-  import { setSubject, start, timerOf } from '../lib/engine';
-  import { dayDiff } from '../lib/jalali';
-  import { dur, getLang, jfmt, t, time } from '../lib/i18n';
+  import { fetchGoogleCalendarEvents, GCalError, isValidGoogleClientId, resolveGoogleClientId } from '../lib/gcal';
+  import { setActivePlan, setSubject, setTechnique, start, timerOf } from '../lib/engine';
+  import { getTechniqueMeta } from '../lib/techniques';
+  import { dayDiff, formatJ, jToDate, parseJ, toJ } from '../lib/jalali';
+  import { dur, getLang, jfmt, num, t, time } from '../lib/i18n';
   import { ask, h, pickFile, toast } from '../lib/ui';
-  import type { Plan } from '../lib/types';
+  import type { Plan, PlanInput, PlanKind, StudyTechnique } from '../lib/types';
 
-  const $ = (id: string) => document.getElementById(id)!;
-  ($('plan-sample') as HTMLAnchorElement).href = `${import.meta.env.BASE_URL.replace(/\/?$/, '/')}samples/schedule.json`;
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  ($<HTMLAnchorElement>('plan-sample')).href = `${import.meta.env.BASE_URL.replace(/\/?$/, '/')}samples/schedule.json`;
+
+  const kindSelect = $<HTMLSelectElement>('plan-kind');
+  const techniqueSelect = $<HTMLSelectElement>('plan-technique');
+  const techGuideEl = $('plan-tech-guide');
+  const examDateInput = $<HTMLInputElement>('plan-exam-date');
+  const chunksInput = $<HTMLTextAreaElement>('plan-chunks');
+  const suggestWrap = $('plan-suggest-wrap');
+  const suggestCheck = $<HTMLInputElement>('plan-suggest-spacing');
+  const detailsEl = $<HTMLDetailsElement>('plan-details');
+  const gcalBtn = $<HTMLButtonElement>('plan-gcal');
+  const gcalLabel = $('plan-gcal-label');
+
+  let examDateDirty = false;
+
+  function parseOptionalExamDate(raw: string): { ok: true; value: number | undefined } | { ok: false } {
+    const clean = raw.trim();
+    if (!clean) return { ok: true, value: undefined };
+    const j = parseJ(clean);
+    if (!j) return { ok: false };
+    return { ok: true, value: jToDate(j).getTime() };
+  }
+
+  /** Shows a brief inline description for whichever study technique is selected in the planner form. */
+  function syncTechniqueGuide() {
+    const meta = getTechniqueMeta((techniqueSelect.value || undefined) as StudyTechnique | undefined);
+    if (!meta) {
+      techGuideEl.hidden = true;
+      techGuideEl.replaceChildren();
+      return;
+    }
+    techGuideEl.hidden = false;
+    techGuideEl.replaceChildren(
+      h('strong', {}, `${t('techGuideHow')}: `),
+      t(meta.howKey),
+      ' — ',
+      h('strong', {}, `${t('techGuideBest')}: `),
+      t(meta.bestForKey),
+    );
+  }
+
+  function syncKindUI() {
+    const isInitial = kindSelect.value !== 'review';
+    suggestWrap.hidden = !isInitial;
+    suggestCheck.checked = isInitial;
+    if (!isInitial && !techniqueSelect.value) techniqueSelect.value = 'spaced_review';
+    syncTechniqueGuide();
+  }
+
+  function syncExamDateFromSubject(name: string) {
+    if (examDateDirty) return;
+    const match = findSubjectByName(name);
+    examDateInput.value = match?.examDate ? formatJ(toJ(new Date(match.examDate))) : '';
+  }
 
   function resetForm() {
     const s = new Date();
     s.setHours(s.getHours() + 1, 0, 0, 0);
     $('plan-form-fields').replaceChildren(planFields(s, new Date(s.getTime() + 2 * 3_600_000), true));
+    kindSelect.value = 'initial';
+    techniqueSelect.value = '';
+    examDateInput.value = '';
+    chunksInput.value = '';
+    examDateDirty = false;
+    detailsEl.open = false;
+    syncKindUI();
+  }
+
+  /** Lists upcoming free study windows computed from either live Google Calendar events or an .ics export. */
+  async function openFreeSlotsDialog(busy: PlanInput[]) {
+    const slots = findFreeSlots(busy);
+    const list = h(
+      'ul',
+      { class: 'slot-list' },
+      ...(slots.length
+        ? slots.map((slot) => {
+            const btn = h('button', { type: 'button', class: 'btn sm primary' }, t('addSlot'));
+            btn.onclick = () => {
+              $('plan-form-fields').replaceChildren(planFields(new Date(slot.start), new Date(slot.end), true));
+              examDateDirty = false;
+              (document.getElementById('app-dialog') as HTMLDialogElement).close();
+              ($('plan-form').querySelector('[name=subject]') as HTMLInputElement | null)?.focus();
+            };
+            return h(
+              'li',
+              { class: 'slot-item' },
+              h(
+                'div',
+                { class: 'grow' },
+                h('div', { class: 'strong sm' }, jfmt(slot.start, { weekday: 'long', day: 'numeric', month: 'short' })),
+                h('div', { class: 'muted sm mono' }, `${time(slot.start)}–${time(slot.end)} · ${dur(slot.end - slot.start)}`),
+              ),
+              btn,
+            );
+          })
+        : [h('li', { class: 'empty muted' }, t('freeSlotsEmpty'))]),
+    );
+    await ask({ title: t('freeSlotsTitle'), body: list, actions: [{ id: 'close', label: t('cancel') }] });
+  }
+
+  /** Prompts once for a Google OAuth Web Client ID when neither env nor local settings defines one. */
+  async function promptGoogleClientId(): Promise<string | null> {
+    const input = h('input', {
+      type: 'text',
+      dir: 'ltr',
+      placeholder: t('gcalClientIdPh'),
+      autocomplete: 'off',
+      spellcheck: 'false',
+    }) as HTMLInputElement;
+    const body = h(
+      'div',
+      { class: 'stack-sm' },
+      h('p', { class: 'sm muted' }, t('gcalSetupBody')),
+      h('div', { class: 'field' }, h('span', {}, t('gcalOriginHint')), h('code', { class: 'origin-code' }, location.origin)),
+      h('label', { class: 'field' }, h('span', {}, t('gcalClientIdLabel')), input),
+    );
+    const { action } = await ask({
+      title: t('gcalSetupTitle'),
+      body,
+      actions: [
+        { id: 'cancel', label: t('cancel') },
+        { id: 'ok', label: t('gcalContinue'), variant: 'primary' },
+      ],
+    });
+    if (action !== 'ok') return null;
+    const value = input.value.trim();
+    if (!isValidGoogleClientId(value)) {
+      toast(t('gcalInvalidClientId'));
+      return null;
+    }
+    update((d) => void (d.settings.googleClientId = value));
+    return value;
+  }
+
+  /** Triggers Google's read-only OAuth consent prompt and lets the user view free slots or import events. */
+  async function connectGoogleCalendar() {
+    const clientId = resolveGoogleClientId(getData().settings) || (await promptGoogleClientId());
+    if (!clientId) return;
+
+    gcalBtn.disabled = true;
+    gcalLabel.textContent = t('gcalLoading');
+    let events: PlanInput[];
+    try {
+      events = await fetchGoogleCalendarEvents(clientId, 7);
+    } catch (err) {
+      const code = err instanceof GCalError ? err.code : 'api_failed';
+      const msgKey =
+        code === 'offline'
+          ? 'gcalOffline'
+          : code === 'script_failed'
+            ? 'gcalScriptFail'
+            : code === 'denied'
+              ? 'gcalDenied'
+              : 'gcalApiFail';
+      toast(t(msgKey));
+      return;
+    } finally {
+      gcalBtn.disabled = false;
+      gcalLabel.textContent = t('connectGCal');
+    }
+
+    if (!events.length) {
+      toast(t('gcalReadyEmpty'));
+      await openFreeSlotsDialog([]);
+      return;
+    }
+
+    const { action } = await ask({
+      title: t('gcalReadyTitle', { n: num(events.length) }),
+      body: h('p', { class: 'sm muted' }, t('gcalReadyBody')),
+      actions: [
+        { id: 'cancel', label: t('cancel') },
+        { id: 'import', label: t('gcalImportEvents') },
+        { id: 'free', label: t('gcalShowFree'), variant: 'primary' },
+      ],
+    });
+    if (action === 'free') await openFreeSlotsDialog(events);
+    else if (action === 'import') toast(t('imported', { n: num(addPlans(events)) }));
+  }
+
+  /** Opens a modal allowing the user to tune the subject's exam date and add suggested spaced reviews. */
+  async function openSpacingDialog(source: Plan) {
+    const dlg = document.getElementById('app-dialog') as HTMLDialogElement | null;
+    if (dlg?.open) return;
+
+    const d = getData();
+    const subject = d.subjects.find((s) => s.id === source.subjectId);
+    if (!subject) return;
+
+    const initialRaw = subject.examDate ? formatJ(toJ(new Date(subject.examDate))) : '';
+    const examInput = h('input', {
+      type: 'text',
+      value: initialRaw,
+      inputmode: 'numeric',
+      dir: 'ltr',
+      placeholder: '1405/10/15',
+      autocomplete: 'off',
+    }) as HTMLInputElement;
+    const modeNote = h('p', { class: 'field-hint muted' });
+    const list = h('ul', { class: 'spacing-list' });
+
+    let currentItems: { input: PlanInput; checked: boolean }[] = [];
+
+    const rebuild = () => {
+      const parsed = parseOptionalExamDate(examInput.value);
+      if (!parsed.ok) {
+        modeNote.textContent = t('invalidExamDate');
+        list.replaceChildren();
+        currentItems = [];
+        return;
+      }
+      const res = suggestReviews(source, { examDate: parsed.value });
+      if (parsed.value !== undefined) {
+        modeNote.textContent = t('spacingModeExam', { d: jfmt(parsed.value, { day: 'numeric', month: 'short', year: 'numeric' }) });
+      } else {
+        const sep = getLang() === 'fa' ? '، ' : ', ';
+        const days = (res.offsets.length ? res.offsets : [1, 3, 7, 14]).map((n) => num(n)).join(sep);
+        modeNote.textContent = t('spacingModeDefault', { days });
+      }
+      currentItems = res.items.map((item) => ({ input: item.input, checked: true }));
+      if (!res.items.length) {
+        list.replaceChildren(h('li', { class: 'empty muted sm' }, t('spacingEmpty')));
+        return;
+      }
+      list.replaceChildren(
+        ...res.items.map((item, idx) => {
+          const cb = h('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
+          cb.onchange = () => (currentItems[idx].checked = cb.checked);
+          const dateLabel = jfmt(item.start, { weekday: 'short', day: 'numeric', month: 'short' });
+          return h(
+            'li',
+            { class: 'spacing-item' },
+            h(
+              'label',
+              { class: 'spacing-row' },
+              cb,
+              h(
+                'span',
+                { class: 'grow' },
+                h('span', { class: 'strong sm' }, t('reviewBadge', { n: num(item.step) })),
+                h('span', { class: 'muted sm' }, ` · ${dateLabel} · `),
+                h('span', { class: 'muted sm mono' }, `${time(item.start)}–${time(item.end)}`),
+              ),
+              h('span', { class: 'pill mono' }, t('inDays', { n: num(item.offsetDays) })),
+            ),
+          );
+        }),
+      );
+    };
+
+    examInput.addEventListener('input', rebuild);
+    rebuild();
+
+    const headerText = [subject.name, source.title].filter(Boolean).join(' · ');
+    const body = h(
+      'div',
+      { class: 'spacing-dialog' },
+      h('p', { class: 'strong sm' }, headerText),
+      h('label', { class: 'field' }, h('span', {}, t('examDate')), examInput, modeNote),
+      list,
+    );
+
+    const { action } = await ask({
+      title: t('spacingTitle'),
+      body,
+      actions: [
+        { id: 'skip', label: t('skipPrompt') },
+        { id: 'add', label: t('addReviews'), variant: 'primary' },
+      ],
+    });
+    if (action !== 'add') return;
+
+    const parsed = parseOptionalExamDate(examInput.value);
+    if (!parsed.ok) return toast(t('invalidExamDate'));
+    if (examInput.value.trim() !== initialRaw) setSubjectExamDate(subject.id, parsed.value);
+
+    const chosen = currentItems.filter((x) => x.checked).map((x) => x.input);
+    if (!chosen.length) return;
+    const added = addPlans(chosen);
+    if (added > 0) toast(t('reviewsAdded', { n: num(added) }));
+  }
+
+  function renderMeta(p: Plan) {
+    const badges: Node[] = [];
+    if (p.kind === 'review') {
+      badges.push(h('span', { class: 'pill review' }, p.reviewStep ? t('reviewBadge', { n: num(p.reviewStep) }) : t('kindReview')));
+    }
+    const techMeta = getTechniqueMeta(p.technique);
+    if (techMeta && !(p.kind === 'review' && p.technique === 'spaced_review')) {
+      badges.push(h('span', { class: 'pill' }, t(techMeta.key)));
+    }
+    if (p.chunks?.length) {
+      const done = p.chunks.filter((c) => c.done).length;
+      badges.push(h('span', { class: 'pill mono' }, t('chunksProgress', { done: num(done), total: num(p.chunks.length) })));
+    }
+    return badges.length ? h('div', { class: 'plan-meta' }, ...badges) : null;
+  }
+
+  function renderChunks(p: Plan) {
+    if (!p.chunks?.length) return null;
+    return h(
+      'ul',
+      { class: 'plan-chunks' },
+      ...p.chunks.map((c) => {
+        const cb = h('input', { type: 'checkbox', checked: c.done }) as HTMLInputElement;
+        cb.onchange = () => togglePlanChunk(p.id, c.id);
+        return h('li', { class: c.done ? 'done' : undefined }, h('label', {}, cb, h('span', {}, c.text)));
+      }),
+    );
   }
 
   function item(p: Plan, now: number) {
@@ -66,6 +432,8 @@
       const b = h('button', { class: 'btn sm', type: 'button' }, t('startStudy'));
       b.onclick = () => {
         setSubject(p.subjectId);
+        setActivePlan(p.id);
+        if (p.technique) setTechnique(p.technique);
         if (timerOf().status !== 'running') start();
         location.hash = '#timer';
       };
@@ -75,6 +443,11 @@
       const b = h('button', { class: 'btn sm primary', type: 'button' }, t('review'));
       b.onclick = () => reviewPlan(p);
       actions.append(b);
+    }
+    if (state !== 'dropped') {
+      const sp = h('button', { class: 'btn sm ghost', type: 'button', title: t('spacingTitle') }, t('scheduleReviews'));
+      sp.onclick = () => void openSpacingDialog(p);
+      actions.append(sp);
     }
     if (['done', 'partial', 'missed', 'dropped'].includes(state)) {
       const b = h('button', { class: 'btn sm ghost', type: 'button' }, t('pending'));
@@ -94,6 +467,8 @@
         { class: 'grow' },
         h('div', {}, h('strong', {}, s?.name ?? '—'), p.title ? h('span', { class: 'muted' }, ` · ${p.title}`) : null),
         h('div', { class: 'muted sm' }, `${jfmt(p.start, { weekday: 'short', day: 'numeric', month: 'short' })} · `, h('span', { class: 'mono' }, `${time(p.start)}–${time(p.end)}`), ` · ${rel}`),
+        renderMeta(p),
+        renderChunks(p),
       ),
       actions,
     );
@@ -138,55 +513,60 @@
     });
     setInterval(render, 60_000);
 
+    kindSelect.addEventListener('change', syncKindUI);
+    techniqueSelect.addEventListener('change', syncTechniqueGuide);
+    examDateInput.addEventListener('input', () => (examDateDirty = true));
+    $('plan-form').addEventListener('input', (e) => {
+      const target = e.target as HTMLInputElement | null;
+      if (target?.name === 'subject') syncExamDateFromSubject(target.value);
+    });
+
     $('plan-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const f = readPlanFields($('plan-form'));
       if (!f || !f.subject) return toast(t('invalidPlan'));
-      addPlans([f]);
+
+      const examParsed = parseOptionalExamDate(examDateInput.value);
+      if (!examParsed.ok) return toast(t('invalidExamDate'));
+
+      const kind = (kindSelect.value === 'review' ? 'review' : 'initial') as PlanKind;
+      const technique = (techniqueSelect.value || undefined) as StudyTechnique | undefined;
+      const chunks = chunksInput.value
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const shouldSuggest = kind === 'initial' && suggestCheck.checked;
+      const updateExam = examDateDirty;
+
+      const created = addPlan({
+        ...f,
+        kind,
+        ...(technique ? { technique } : {}),
+        ...(chunks.length ? { chunks } : {}),
+      });
+      if (!created) return toast(t('planDuplicate'));
+      if (updateExam) setSubjectExamDate(created.subjectId, examParsed.value);
+
       toast(t('saved'));
       resetForm();
+      if (shouldSuggest) void openSpacingDialog(created);
     });
+
+    gcalBtn.addEventListener('click', () => void connectGoogleCalendar());
 
     $('plan-import').addEventListener('click', async () => {
       const file = await pickFile('.json,.ics,application/json,text/calendar');
       if (!file) return;
       const res = parseImport(await file.text(), file.name);
       if (!res) return toast(t('importFail'));
-      if (res.kind === 'plans') toast(t('imported', { n: addPlans(res.items) }));
-      else toast(t('imported', { n: addPlans(res.data.plans.map((p) => ({ ...p, subject: res.data.subjects.find((s) => s.id === p.subjectId)?.name ?? '?' }))) }));
+      if (res.kind === 'plans') toast(t('imported', { n: num(addPlans(res.items)) }));
+      else toast(t('imported', { n: num(addPlans(res.data.plans.map((p) => ({ ...p, subject: res.data.subjects.find((s) => s.id === p.subjectId)?.name ?? '?' })))) }));
     });
 
     $('plan-free-slots').addEventListener('click', async () => {
       const file = await pickFile('.ics,text/calendar');
       if (!file) return;
-      const busy = parseICS(await file.text());
-      const slots = findFreeSlots(busy);
-      const list = h(
-        'ul',
-        { class: 'slot-list' },
-        ...(slots.length
-          ? slots.map((slot) => {
-              const btn = h('button', { type: 'button', class: 'btn sm primary' }, t('addSlot'));
-              btn.onclick = () => {
-                $('plan-form-fields').replaceChildren(planFields(new Date(slot.start), new Date(slot.end), true));
-                (document.getElementById('app-dialog') as HTMLDialogElement).close();
-                ($('plan-form').querySelector('[name=subject]') as HTMLInputElement | null)?.focus();
-              };
-              return h(
-                'li',
-                { class: 'slot-item' },
-                h(
-                  'div',
-                  { class: 'grow' },
-                  h('div', { class: 'strong sm' }, jfmt(slot.start, { weekday: 'long', day: 'numeric', month: 'short' })),
-                  h('div', { class: 'muted sm mono' }, `${time(slot.start)}–${time(slot.end)} · ${dur(slot.end - slot.start)}`),
-                ),
-                btn,
-              );
-            })
-          : [h('li', { class: 'empty muted' }, t('freeSlotsEmpty'))]),
-      );
-      await ask({ title: t('freeSlotsTitle'), body: list, actions: [{ id: 'close', label: t('cancel') }] });
+      await openFreeSlotsDialog(parseICS(await file.text()));
     });
 
     $('review-all').addEventListener('click', reviewOverdue);

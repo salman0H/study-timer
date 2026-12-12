@@ -32,6 +32,7 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path></svg>
         <span data-i18n="focusView"></span>
       </button>
+      <a href="#study" class="btn ghost sm study-link" id="btn-study-link"></a>
     </div>
 
     <p class="hint muted"><kbd>Space</kbd> · <span data-i18n="hintKeys"></span></p>
@@ -41,13 +42,27 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
 
 <script>
   import { ready, getData, subscribe, update } from '../lib/store';
-  import { elapsedOf, remainingOf, reset, setMode, setSubject, skip, timerOf, toggle } from '../lib/engine';
-  import { ensureSubject } from '../lib/planner';
-  import { clock, t } from '../lib/i18n';
-  import { ask, confirmDialog, h } from '../lib/ui';
+  import {
+    elapsedOf,
+    onPhaseEnd,
+    remainingOf,
+    reset,
+    saveSessionReflection,
+    setMode,
+    setSubject,
+    skip,
+    timerOf,
+    toggle,
+    type FocusSummary,
+  } from '../lib/engine';
+  import { deleteSubject, ensureSubject } from '../lib/planner';
+  import { getTechniqueMeta } from '../lib/techniques';
+  import { clock, num, t } from '../lib/i18n';
+  import { ask, confirmDialog, h, toast } from '../lib/ui';
   import { onWakeChange, wakeSupported } from '../lib/wakelock';
-  import type { Mode } from '../lib/types';
+  import type { CognitiveScale, Mode } from '../lib/types';
 
+  const SCALES: readonly CognitiveScale[] = [1, 2, 3, 4, 5];
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const ring = $<SVGCircleElement & HTMLElement>('ring-progress');
 
@@ -69,23 +84,115 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
     }
   }
 
+  /** Builds a toggleable 1–5 rating control for the post-session recall dialog. */
+  function buildScaleField(label: string, legend: string, onChange: (val: CognitiveScale | undefined) => void) {
+    let selected: CognitiveScale | undefined;
+    const buttons = SCALES.map((value) => {
+      const btn = h('button', { type: 'button', class: 'scale-btn', 'aria-pressed': 'false' }, num(value));
+      btn.onclick = () => {
+        selected = selected === value ? undefined : value;
+        buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(SCALES[i] === selected)));
+        onChange(selected);
+      };
+      return btn;
+    });
+    return h(
+      'div',
+      { class: 'scale-group' },
+      h('span', { class: 'sm muted' }, label),
+      h('div', { class: 'scale-row', role: 'group', 'aria-label': label }, ...buttons),
+      h('span', { class: 'scale-legend muted' }, legend),
+    );
+  }
+
+  let recallOpen = false;
+  /** Prompts for brief free recall after a logged focus session finishes. */
+  async function openRecallPrompt(ctx: FocusSummary) {
+    const dlg = document.getElementById('app-dialog') as HTMLDialogElement | null;
+    if (recallOpen || dlg?.open || getData().settings.enableCognitivePrompts === false) return;
+    recallOpen = true;
+    try {
+      let difficulty: CognitiveScale | undefined;
+      let confidence: CognitiveScale | undefined;
+      const textarea = h('textarea', {
+        name: 'recallNote',
+        rows: '4',
+        maxlength: '2000',
+        placeholder: t('recallPh'),
+      }) as HTMLTextAreaElement;
+
+      const body = h(
+        'div',
+        { class: 'recall-form' },
+        ctx.preQuestion
+          ? h('p', { class: 'recall-prompt sm' }, h('span', { class: 'muted' }, `${t('recallQuestionPrefix')} `), ctx.preQuestion)
+          : null,
+        h('label', { class: 'field' }, h('span', {}, t('recallLabel')), textarea),
+        buildScaleField(t('difficultyLabel'), t('difficultyLegend'), (v) => (difficulty = v)),
+        buildScaleField(t('confidenceLabel'), t('confidenceLegend'), (v) => (confidence = v)),
+      );
+
+      const { action } = await ask({
+        title: t('recallTitle'),
+        body,
+        actions: [
+          { id: 'skip', label: t('skipPrompt') },
+          { id: 'save', label: t('save'), variant: 'primary' },
+        ],
+      });
+
+      const recallNote = textarea.value.trim();
+      if (action === 'save' && (recallNote || difficulty !== undefined || confidence !== undefined)) {
+        const saved = saveSessionReflection(ctx.sessionId, {
+          ...(recallNote ? { recallNote } : {}),
+          ...(difficulty !== undefined ? { difficulty } : {}),
+          ...(confidence !== undefined ? { confidence } : {}),
+        });
+        if (saved) toast(t('saved'));
+      }
+    } finally {
+      recallOpen = false;
+    }
+  }
+
   function renderSubjects() {
     const d = getData();
     const selected = timerOf(d).subjectId ?? d.settings.subjectId;
     const active = d.subjects.filter((s) => !s.archived);
-    const chips = active.map((s) => {
+    const pills = active.map((s) => {
+      const isSelected = s.id === selected;
       const btn = h(
         'button',
-        { type: 'button', role: 'option', class: 'subject-chip', 'aria-selected': String(s.id === selected) },
+        { type: 'button', role: 'option', class: 'subject-chip', 'aria-selected': String(isSelected) },
         h('span', { class: 'dot', style: `background:${s.color}` }),
         s.name,
       );
-      btn.onclick = () => setSubject(s.id === selected ? null : s.id);
-      return btn;
+      btn.onclick = () => setSubject(isSelected ? null : s.id);
+      const del = h(
+        'button',
+        { type: 'button', class: 'subject-del', title: t('delete'), 'aria-label': t('deleteSubjectLabel', { name: s.name }) },
+        '×',
+      );
+      del.onclick = async () => {
+        if (!(await confirmDialog(t('deleteSubjectConfirm', { name: s.name }), t('delete'), true))) return;
+        deleteSubject(s.id);
+      };
+      return h('div', { class: 'subject-pill', role: 'presentation', 'data-selected': String(isSelected) }, btn, del);
     });
     const addBtn = h('button', { type: 'button', class: 'subject-chip add', title: t('addSubject') }, '+ ', active.length ? '' : t('addSubjectFirst'));
     addBtn.onclick = quickAddSubject;
-    $('subject-bar').replaceChildren(...chips, addBtn);
+    $('subject-bar').replaceChildren(...pills, addBtn);
+  }
+
+  /** Mirrors the active study technique as a compact shortcut link to #study. */
+  function renderStudyLink() {
+    const meta = getTechniqueMeta(timerOf().technique);
+    const link = $('btn-study-link');
+    if (meta) {
+      link.replaceChildren(h('span', { class: 'tier-dot', 'data-tier': meta.tier, 'aria-hidden': 'true' }), t(meta.key));
+    } else {
+      link.replaceChildren(t('technique'));
+    }
   }
 
   /** Runs on every animation frame while visible — cheap DOM writes only. */
@@ -93,7 +200,9 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
     const tm = timerOf();
     const remaining = remainingOf(tm);
     const shown = remaining ?? elapsedOf(tm);
-    $('time-display').textContent = clock(shown);
+    const display = $('time-display');
+    display.textContent = clock(shown);
+    display.classList.toggle('long', shown >= 3_600_000);
     const progress = tm.target ? 1 - (remaining ?? 0) / tm.target : (elapsedOf(tm) % 3_600_000) / 3_600_000;
     ring.style.strokeDashoffset = String(1 - progress);
   }
@@ -110,6 +219,7 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
     document.body.dataset.timer = tm.status;
     document.body.dataset.phase = tm.phase;
     renderSubjects();
+    renderStudyLink();
     renderTime();
   }
 
@@ -117,9 +227,31 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
     render();
     subscribe(render);
 
-    $('btn-toggle').addEventListener('click', toggle);
+    onPhaseEnd((e) => {
+      if (e.phase === 'focus' && e.sessionId) {
+        void openRecallPrompt({ sessionId: e.sessionId, subjectId: e.subjectId ?? null, preQuestion: e.preQuestion });
+      }
+    });
+
+    document.addEventListener('timer-reset', (e) => {
+      const detail = (e as CustomEvent<FocusSummary | null>).detail;
+      if (detail?.sessionId) void openRecallPrompt(detail);
+    });
+
+    $('btn-toggle').addEventListener('click', () => {
+      const d = getData();
+      const tm = timerOf(d);
+      if (tm.status !== 'running' && !(tm.subjectId ?? d.settings.subjectId)) {
+        toast(t('noSubjectWarn'));
+      }
+      toggle();
+    });
     $('btn-skip').addEventListener('click', skip);
-    $('btn-reset').addEventListener('click', async () => (await confirmDialog(t('confirmReset'), t('reset'), true)) && reset());
+    $('btn-reset').addEventListener('click', async () => {
+      if (!(await confirmDialog(t('confirmReset'), t('reset'), true))) return;
+      const ended = reset();
+      if (ended) void openRecallPrompt(ended);
+    });
     $('btn-focus').addEventListener('click', () => document.dispatchEvent(new CustomEvent('focus-view')));
     $('mode-switch').addEventListener('click', async (e) => {
       const mode = (e.target as HTMLElement).closest<HTMLElement>('[data-mode]')?.dataset.mode as Mode | undefined;

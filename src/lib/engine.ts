@@ -3,16 +3,38 @@
  * elapsed = accumulated + (now - segmentStart), so throttled tabs,
  * background phones and reloads stay accurate.
  */
-import type { AppData, Mode, Phase, TimerState } from './types';
+import type { AppData, CognitiveScale, Mode, Phase, Session, StudyTechnique, TimerState } from './types';
 import { getData, uid, update } from './store';
 
 const MIN = 60_000;
 /** A gap longer than this between ticks means the device slept or the app was closed. */
 export const GAP_LIMIT = 3 * MIN;
 
-type PhaseEnd = { phase: Phase; mode: Mode };
+export interface FocusSummary {
+  sessionId: string;
+  subjectId: string | null;
+  preQuestion?: string;
+}
+
+export interface PhaseEnd {
+  phase: Phase;
+  mode: Mode;
+  sessionId?: string;
+  subjectId?: string | null;
+  preQuestion?: string;
+}
+
+export interface SessionReflection {
+  recallNote?: string;
+  difficulty?: CognitiveScale;
+  confidence?: CognitiveScale;
+}
+
 const endListeners = new Set<(e: PhaseEnd) => void>();
 export const onPhaseEnd = (fn: (e: PhaseEnd) => void) => endListeners.add(fn);
+
+/** Tracks the latest focus segment logged in the active cycle (used when resetting after a pause). */
+let lastFocusSessionId: string | null = null;
 
 export function targetFor(d: AppData, mode: Mode, phase: Phase, cycle: number): number | null {
   const s = d.settings;
@@ -32,22 +54,39 @@ const fresh = (d: AppData): TimerState => ({
   cycle: 0,
   subjectId: d.settings.subjectId,
   heartbeat: Date.now(),
+  ...(d.settings.defaultTechnique ? { technique: d.settings.defaultTechnique } : {}),
+});
+
+const buildSession = (t: TimerState, start: number, end: number): Session => ({
+  id: uid(),
+  subjectId: t.subjectId!,
+  start,
+  end,
+  mode: t.mode,
+  ...(t.planId ? { planId: t.planId } : {}),
+  ...(t.technique ? { technique: t.technique } : {}),
+  ...(t.preQuestion ? { preQuestion: t.preQuestion } : {}),
 });
 
 export const timerOf = (d = getData()) => d.timer ?? fresh(d);
 export const elapsedOf = (t: TimerState, now = Date.now()) => t.elapsed + (t.status === 'running' && t.segStart ? now - t.segStart : 0);
 export const remainingOf = (t: TimerState, now = Date.now()) => (t.target == null ? null : Math.max(0, t.target - elapsedOf(t, now)));
 
-/** Records the running segment [segStart, at) as study time (focus only). */
-function closeSegment(d: AppData, t: TimerState, at: number) {
-  if (t.status !== 'running' || t.segStart == null) return;
+/** Records the running segment [segStart, at) as study time (focus only). Returns the saved session ID if logged. */
+function closeSegment(d: AppData, t: TimerState, at: number): string | undefined {
+  if (t.status !== 'running' || t.segStart == null) return undefined;
   const end = Math.max(t.segStart, at);
+  let sessionId: string | undefined;
   if (t.phase === 'focus' && t.subjectId && end - t.segStart >= 1000) {
-    d.sessions.push({ id: uid(), subjectId: t.subjectId, start: t.segStart, end, mode: t.mode });
+    const session = buildSession(t, t.segStart, end);
+    d.sessions.push(session);
+    sessionId = session.id;
+    lastFocusSessionId = session.id;
   }
   t.elapsed += end - t.segStart;
   t.segStart = null;
   t.status = 'paused';
+  return sessionId;
 }
 
 export function start(now = Date.now()) {
@@ -63,21 +102,38 @@ export function start(now = Date.now()) {
 }
 
 export function pause(at = Date.now()) {
-  update((d) => d.timer && closeSegment(d, d.timer, at));
+  update((d) => d.timer && void closeSegment(d, d.timer, at));
 }
 
 export const toggle = () => (timerOf().status === 'running' ? pause() : start());
 
-export function reset() {
+/** Resets the timer, saving any running segment. Returns the completed focus summary when a session was logged. */
+export function reset(): FocusSummary | null {
+  let summary: FocusSummary | null = null;
   update((d) => {
-    if (d.timer) closeSegment(d, d.timer, Date.now());
+    const t = d.timer;
+    if (t) {
+      const wasFocus = t.phase === 'focus';
+      const closedId = closeSegment(d, t, Date.now());
+      const candidate = wasFocus ? closedId ?? lastFocusSessionId : null;
+      if (candidate && d.sessions.some((s) => s.id === candidate)) {
+        summary = {
+          sessionId: candidate,
+          subjectId: t.subjectId,
+          ...(t.preQuestion ? { preQuestion: t.preQuestion } : {}),
+        };
+      }
+    }
+    lastFocusSessionId = null;
     d.timer = null;
   });
+  return summary;
 }
 
 export function setMode(mode: Mode) {
   update((d) => {
     if (d.timer) closeSegment(d, d.timer, Date.now());
+    lastFocusSessionId = null;
     d.settings.mode = mode;
     d.timer = null;
   });
@@ -97,14 +153,92 @@ export function setSubject(id: string | null) {
   });
 }
 
+/** Updates the active study technique, splitting a running focus segment for accurate attribution. */
+export function setTechnique(technique: StudyTechnique | undefined) {
+  update((d) => {
+    if (technique) d.settings.defaultTechnique = technique;
+    else delete d.settings.defaultTechnique;
+    const t = d.timer;
+    if (!t || t.technique === technique) return;
+    const split = t.status === 'running' && t.phase === 'focus';
+    const now = Date.now();
+    if (split) closeSegment(d, t, now);
+    if (technique) t.technique = technique;
+    else delete t.technique;
+    if (split) Object.assign(t, { status: 'running', segStart: now });
+  });
+}
+
+/** Sets or clears the optional pre-session guiding question without triggering a full UI re-render. */
+export function setPreQuestion(value: string) {
+  const clean = value.trim().slice(0, 300);
+  const current = timerOf().preQuestion ?? '';
+  if (clean === current) return;
+  update(
+    (d) => {
+      if (!d.timer && !clean) return;
+      const t = timerOf(d);
+      if (clean) t.preQuestion = clean;
+      else delete t.preQuestion;
+      d.timer = t;
+    },
+    { silent: true },
+  );
+}
+
+/** Links or clears the scheduled plan ID associated with the active timer. */
+export function setActivePlan(planId: string | undefined) {
+  update(
+    (d) => {
+      if (!d.timer && !planId) return;
+      const t = timerOf(d);
+      if (planId) t.planId = planId;
+      else delete t.planId;
+      d.timer = t;
+    },
+    { silent: true },
+  );
+}
+
+/** Saves optional post-session free-recall text and 1–5 cognitive ratings on an existing session. */
+export function saveSessionReflection(sessionId: string, reflection: SessionReflection): boolean {
+  if (!getData().sessions.some((s) => s.id === sessionId)) return false;
+  update((d) => {
+    const s = d.sessions.find((x) => x.id === sessionId);
+    if (!s) return;
+    const note = reflection.recallNote?.trim().slice(0, 2000);
+    if (note) s.recallNote = note;
+    else if ('recallNote' in reflection) delete s.recallNote;
+    if (reflection.difficulty != null) s.difficulty = reflection.difficulty;
+    else if ('difficulty' in reflection) delete s.difficulty;
+    if (reflection.confidence != null) s.confidence = reflection.confidence;
+    else if ('confidence' in reflection) delete s.confidence;
+  });
+  return true;
+}
+
 /** Moves to the next phase at `at`. Pomodoro auto-starts breaks; focus waits for the user. */
 function advance(d: AppData, t: TimerState, at: number, auto: boolean) {
   const wasRunning = t.status === 'running';
-  closeSegment(d, t, at);
-  const ended: PhaseEnd = { phase: t.phase, mode: t.mode };
+  const wasFocus = t.phase === 'focus';
+  const subjectId = t.subjectId;
+  const preQuestion = t.preQuestion;
+  const closedId = closeSegment(d, t, at);
+  const candidate = wasFocus ? closedId ?? lastFocusSessionId : null;
+  const sessionId = candidate && d.sessions.some((s) => s.id === candidate) ? candidate : undefined;
+  const ended: PhaseEnd = {
+    phase: t.phase,
+    mode: t.mode,
+    ...(sessionId ? { sessionId, subjectId } : {}),
+    ...(wasFocus && preQuestion ? { preQuestion } : {}),
+  };
+  if (wasFocus) {
+    delete t.preQuestion;
+    lastFocusSessionId = null;
+  }
   if (t.mode === 'pomodoro') {
-    if (t.phase === 'focus') t.cycle += 1;
-    t.phase = t.phase === 'focus' ? 'break' : 'focus';
+    if (wasFocus) t.cycle += 1;
+    t.phase = wasFocus ? 'break' : 'focus';
     t.elapsed = 0;
     t.target = targetFor(d, t.mode, t.phase, t.cycle);
     const run = auto ? t.phase === 'break' : wasRunning;
@@ -143,7 +277,7 @@ export function tick(now = Date.now()): { gapFrom: number; gapTo: number } | nul
 
   if (now - prev > GAP_LIMIT) {
     // Freeze at the last moment we know the user was here; let the UI ask.
-    update((x) => x.timer && closeSegment(x, x.timer, prev));
+    update((x) => x.timer && void closeSegment(x, x.timer, prev));
     return { gapFrom: prev, gapTo: now };
   }
 
@@ -166,7 +300,9 @@ export function resolveGap(from: number, to: number, keep: boolean) {
   update((d) => {
     const t = d.timer;
     if (!keep || !t || t.phase !== 'focus' || !t.subjectId) return;
-    d.sessions.push({ id: uid(), subjectId: t.subjectId, start: from, end: to, mode: t.mode });
+    const session = buildSession(t, from, to);
+    d.sessions.push(session);
+    lastFocusSessionId = session.id;
     t.elapsed += to - from;
   });
 }

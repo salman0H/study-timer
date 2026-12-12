@@ -6,15 +6,16 @@ import { applyLang, dur, t, time } from '../lib/i18n';
 import { applyTheme } from '../lib/theme';
 import { keepAwake } from '../lib/wakelock';
 import { chime, notify } from '../lib/sound';
-import { ask, confirmDialog } from '../lib/ui';
+import { ask, confirmDialog, toast } from '../lib/ui';
 import { reviewOverdue } from '../lib/review';
 import { overdue } from '../lib/planner';
 
-const TABS = ['timer', 'plan', 'report', 'settings'];
+const TABS = ['timer', 'study', 'plan', 'report', 'settings'];
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function route() {
   const id = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'timer';
+  document.body.dataset.view = id;
   document.querySelectorAll<HTMLElement>('[data-view]').forEach((v) => {
     const show = v.dataset.view === id;
     if (show && v.hidden && !reduced) gsap.fromTo(v, { opacity: 0, y: 6 }, { opacity: 1, y: 0, duration: 0.25, ease: 'power2.out' });
@@ -33,7 +34,11 @@ function shortcuts(e: KeyboardEvent) {
     case 'Space':
       // Also blocks the native "click focused button" so Space never hits Reset by accident.
       e.preventDefault();
-      if (!e.repeat) toggle();
+      if (!e.repeat) {
+        const tm = timerOf();
+        if (tm.status !== 'running' && !(tm.subjectId ?? getData().settings.subjectId)) toast(t('noSubjectWarn'));
+        toggle();
+      }
       break;
     case 'KeyF':
       document.dispatchEvent(new CustomEvent('focus-view'));
@@ -42,7 +47,11 @@ function shortcuts(e: KeyboardEvent) {
       document.dispatchEvent(new CustomEvent('focus-close'));
       break;
     case 'KeyR':
-      void confirmDialog(t('confirmReset'), t('reset'), true).then((ok) => ok && reset());
+      void confirmDialog(t('confirmReset'), t('reset'), true).then((ok) => {
+        if (!ok) return;
+        const ended = reset();
+        if (ended) document.dispatchEvent(new CustomEvent('timer-reset', { detail: ended }));
+      });
       break;
     case 'KeyN':
       skip();

@@ -34,6 +34,11 @@ const numbers = [
       </div>
       <label class="switch"><input type="checkbox" name="sound" /><span data-i18n="sound"></span></label>
       <label class="switch"><input type="checkbox" name="notify" /><span data-i18n="notify"></span></label>
+      <label class="switch"><input type="checkbox" name="enableCognitivePrompts" /><span data-i18n="enableCognitivePrompts"></span></label>
+      <label class="field spacing-field">
+        <span data-i18n="spacingIntervals"></span>
+        <input type="text" name="spacingIntervalsDays" dir="ltr" inputmode="numeric" placeholder="1, 3, 7, 14" autocomplete="off" />
+      </label>
       <div class="row">
         <label class="field">
           <span data-i18n="language"></span>
@@ -56,6 +61,12 @@ const numbers = [
       <p class="muted sm" id="sync-help"></p>
       <div class="row wrap" id="sync-actions"></div>
       <hr />
+      <label class="field">
+        <span data-i18n="gcalClientIdLabel"></span>
+        <input type="text" name="googleClientId" dir="ltr" spellcheck="false" autocomplete="off" data-i18n-ph="gcalClientIdPh" />
+        <span class="field-hint muted" data-i18n="gcalClientIdHint"></span>
+      </label>
+      <hr />
       <div class="row wrap">
         <button class="btn ghost" type="button" id="export-json" data-i18n="exportJson"></button>
         <button class="btn ghost" type="button" id="import-json" data-i18n="importBackup"></button>
@@ -67,11 +78,12 @@ const numbers = [
 
 <script>
   import { ready, getData, subscribe, update, replaceData } from '../lib/store';
-  import { ensureSubject } from '../lib/planner';
+  import { deleteSubject, ensureSubject } from '../lib/planner';
+  import { isValidGoogleClientId } from '../lib/gcal';
   import { connect, disconnect, fileName, fileSupported, initFileSync, onSyncChange, reconnect, syncStatus, writeFile } from '../lib/filesync';
   import { normalizeBackup } from '../lib/importer';
   import { emptyData } from '../lib/model';
-  import { formatJ, toJ } from '../lib/jalali';
+  import { formatJ, latinDigits, toJ } from '../lib/jalali';
   import { t } from '../lib/i18n';
   import { ask, confirmDialog, download, h, pickFile, toast } from '../lib/ui';
   import { enableNotifications } from '../lib/sound';
@@ -92,16 +104,14 @@ const numbers = [
         color.onchange = () => update((x) => void (x.subjects.find((y) => y.id === s.id)!.color = color.value));
         const arch = h('button', { class: 'btn sm ghost', type: 'button' }, t(s.archived ? 'unarchive' : 'archive'));
         arch.onclick = () => update((x) => void (x.subjects.find((y) => y.id === s.id)!.archived = !s.archived));
-        const del = h('button', { class: 'icon-btn sm', type: 'button', title: t('delete'), 'aria-label': t('delete') }, '×');
+        const del = h(
+          'button',
+          { class: 'btn sm danger-ghost', type: 'button', 'aria-label': t('deleteSubjectLabel', { name: s.name }) },
+          t('delete'),
+        );
         del.onclick = async () => {
           if (!(await confirmDialog(t('deleteSubjectConfirm', { name: s.name }), t('delete'), true))) return;
-          update((x) => {
-            x.subjects = x.subjects.filter((y) => y.id !== s.id);
-            x.sessions = x.sessions.filter((y) => y.subjectId !== s.id);
-            x.plans = x.plans.filter((y) => y.subjectId !== s.id);
-            if (x.settings.subjectId === s.id) x.settings.subjectId = null;
-            if (x.timer?.subjectId === s.id) x.timer = null;
-          });
+          deleteSubject(s.id);
         };
         return h('li', { class: s.archived ? 'archived' : '' }, color, name, arch, del);
       }),
@@ -115,6 +125,15 @@ const numbers = [
     });
     field('sound').checked = s.sound;
     field('notify').checked = s.notify;
+    field('enableCognitivePrompts').checked = s.enableCognitivePrompts !== false;
+    const spacingInput = field('spacingIntervalsDays');
+    if (document.activeElement !== spacingInput) {
+      spacingInput.value = (s.spacingIntervalsDays ?? [1, 3, 7, 14]).join(', ');
+    }
+    const gcalInput = field('googleClientId');
+    if (document.activeElement !== gcalInput) {
+      gcalInput.value = s.googleClientId ?? '';
+    }
     field<HTMLSelectElement>('lang').value = s.lang;
     field<HTMLSelectElement>('theme').value = s.theme;
   }
@@ -197,6 +216,37 @@ const numbers = [
     field('notify').addEventListener('change', async () => {
       const on = field('notify').checked && (await enableNotifications());
       update((d) => void (d.settings.notify = on));
+    });
+    field('enableCognitivePrompts').addEventListener('change', () =>
+      update((d) => void (d.settings.enableCognitivePrompts = field('enableCognitivePrompts').checked)),
+    );
+    field('spacingIntervalsDays').addEventListener('change', () => {
+      const raw = latinDigits(field('spacingIntervalsDays').value);
+      const parsed = raw
+        .split(/[,،\s-]+/)
+        .map((part) => Number(part))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 365);
+      const unique = [...new Set(parsed)].sort((a, b) => a - b);
+      if (!unique.length) {
+        toast(t('invalidIntervals'));
+        renderSettings();
+        return;
+      }
+      update((d) => void (d.settings.spacingIntervalsDays = unique));
+      toast(t('saved'));
+    });
+    field('googleClientId').addEventListener('change', () => {
+      const val = field('googleClientId').value.trim();
+      if (val && !isValidGoogleClientId(val)) {
+        toast(t('gcalInvalidClientId'));
+        renderSettings();
+        return;
+      }
+      update((d) => {
+        if (val) d.settings.googleClientId = val;
+        else delete d.settings.googleClientId;
+      });
+      toast(t('saved'));
     });
     field('lang').addEventListener('change', () => update((d) => void (d.settings.lang = field<HTMLSelectElement>('lang').value as Settings['lang'])));
     field('theme').addEventListener('change', () => update((d) => void (d.settings.theme = field<HTMLSelectElement>('theme').value as Settings['theme'])));

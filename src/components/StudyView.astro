@@ -1,0 +1,231 @@
+<section id="view-study" class="view" data-view="study" hidden>
+  <div class="study-layout">
+    <div class="card stack-lg">
+      <div>
+        <div class="card-head">
+          <h3 data-i18n="studySetup"></h3>
+        </div>
+        <p class="muted sm" data-i18n="studySetupHint"></p>
+      </div>
+
+      <div class="study-section">
+        <span class="sm muted" data-i18n="subject"></span>
+        <div class="study-chips" id="study-subject-bar" role="listbox" data-i18n-label="subject"></div>
+      </div>
+
+      <div class="study-section">
+        <div class="study-section-head">
+          <span class="sm muted" data-i18n="technique"></span>
+          <div class="tier-legend muted">
+            <span><i class="tier-dot" data-tier="high" aria-hidden="true"></i><span data-i18n="tierHigh"></span></span>
+            <span><i class="tier-dot" data-tier="mid" aria-hidden="true"></i><span data-i18n="tierMid"></span></span>
+            <span><i class="tier-dot" data-tier="low" aria-hidden="true"></i><span data-i18n="tierLow"></span></span>
+          </div>
+        </div>
+        <div class="technique-bar" id="study-technique-bar" role="listbox" data-i18n-label="technique"></div>
+        <div class="tech-guide" id="study-tech-guide" aria-live="polite"></div>
+        <p class="technique-tip muted" id="study-technique-tip" data-i18n="passiveTip" hidden></p>
+      </div>
+
+      <label class="field" id="study-question-wrap">
+        <span data-i18n="preQuestionLabel"></span>
+        <input
+          id="study-pre-question"
+          type="text"
+          maxlength="300"
+          autocomplete="off"
+          data-i18n-ph="preQuestionPh"
+        />
+      </label>
+
+      <div class="row wrap">
+        <button class="btn primary" type="button" id="study-start-btn" data-i18n="startInTimer"></button>
+        <button class="btn ghost" type="button" id="study-open-btn" data-i18n="openTimer"></button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3 data-i18n="recallHistory"></h3>
+      </div>
+      <ul class="recall-list" id="recall-history-list"></ul>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { ready, getData, subscribe, update } from '../lib/store';
+  import { setPreQuestion, setSubject, setTechnique, start, timerOf } from '../lib/engine';
+  import { deleteSubject, ensureSubject } from '../lib/planner';
+  import { getTechniqueMeta, TECHNIQUES, type TechniqueMeta } from '../lib/techniques';
+  import { dur, jfmt, num, t, time } from '../lib/i18n';
+  import { ask, confirmDialog, h, toast } from '../lib/ui';
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const questionInput = $<HTMLInputElement>('study-pre-question');
+  const guideEl = $('study-tech-guide');
+  const tipEl = $('study-technique-tip');
+
+  async function quickAddSubject() {
+    const input = h('input', { name: 'name', placeholder: t('subjectPh'), maxlength: '60', required: true, autocomplete: 'off' }) as HTMLInputElement;
+    const { action } = await ask({
+      title: t('addSubject'),
+      body: input,
+      actions: [
+        { id: 'cancel', label: t('cancel') },
+        { id: 'ok', label: t('add'), variant: 'primary' },
+      ],
+    });
+    const name = input.value.trim();
+    if (action === 'ok' && name) {
+      let id = '';
+      update((d) => void (id = ensureSubject(d, name)));
+      setSubject(id);
+    }
+  }
+
+  /** Builds structured explanation content shared by hover tooltips and the inline guide box. */
+  function buildTechniqueBody(item: TechniqueMeta, headClass: string) {
+    return [
+      h(
+        'div',
+        { class: headClass },
+        h('span', { class: 'tier-dot', 'data-tier': item.tier, 'aria-hidden': 'true' }),
+        h('strong', {}, t(item.key)),
+        h('span', { class: 'pill' }, t(item.tierKey)),
+      ),
+      h('p', {}, h('strong', {}, `${t('techGuideHow')}: `), t(item.howKey)),
+      h('p', {}, h('strong', {}, `${t('techGuideBest')}: `), t(item.bestForKey)),
+    ];
+  }
+
+  function renderSubjects() {
+    const d = getData();
+    const selected = timerOf(d).subjectId ?? d.settings.subjectId;
+    const active = d.subjects.filter((s) => !s.archived);
+    const pills = active.map((s) => {
+      const isSelected = s.id === selected;
+      const btn = h(
+        'button',
+        { type: 'button', role: 'option', class: 'subject-chip', 'aria-selected': String(isSelected) },
+        h('span', { class: 'dot', style: `background:${s.color}` }),
+        s.name,
+      );
+      btn.onclick = () => setSubject(isSelected ? null : s.id);
+      const del = h(
+        'button',
+        { type: 'button', class: 'subject-del', title: t('delete'), 'aria-label': t('deleteSubjectLabel', { name: s.name }) },
+        '×',
+      );
+      del.onclick = async () => {
+        if (!(await confirmDialog(t('deleteSubjectConfirm', { name: s.name }), t('delete'), true))) return;
+        deleteSubject(s.id);
+      };
+      return h('div', { class: 'subject-pill', role: 'presentation', 'data-selected': String(isSelected) }, btn, del);
+    });
+    const addBtn = h('button', { type: 'button', class: 'subject-chip add', title: t('addSubject') }, '+ ', active.length ? t('addSubject') : t('addSubjectFirst'));
+    addBtn.onclick = quickAddSubject;
+    $('study-subject-bar').replaceChildren(...pills, addBtn);
+  }
+
+  function renderTechniques() {
+    const d = getData();
+    const selected = timerOf(d).technique;
+    const items = TECHNIQUES.map((item) => {
+      const tooltipId = `tech-tip-${item.id}`;
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          role: 'option',
+          class: 'technique-chip',
+          'aria-selected': String(item.id === selected),
+          'aria-describedby': tooltipId,
+        },
+        h('span', { class: 'tier-dot', 'data-tier': item.tier, 'aria-hidden': 'true' }),
+        t(item.key),
+      );
+      btn.onclick = () => setTechnique(item.id === selected ? undefined : item.id);
+      const tooltip = h('div', { id: tooltipId, role: 'tooltip', class: 'tech-tooltip' }, ...buildTechniqueBody(item, 'tech-tooltip-head'));
+      return h('div', { class: 'tech-item', role: 'presentation' }, btn, tooltip);
+    });
+    $('study-technique-bar').replaceChildren(...items);
+
+    const activeMeta = getTechniqueMeta(selected);
+    if (activeMeta) {
+      guideEl.replaceChildren(...buildTechniqueBody(activeMeta, 'tech-guide-head'));
+    } else {
+      guideEl.replaceChildren(h('p', { class: 'muted sm' }, t('techGuideIdle')));
+    }
+    tipEl.hidden = selected !== 'passive_read';
+  }
+
+  function renderHistory() {
+    const d = getData();
+    const list = $('recall-history-list');
+    const entries = d.sessions
+      .filter((s) => s.recallNote || s.preQuestion || s.difficulty != null || s.confidence != null)
+      .sort((a, b) => b.end - a.end)
+      .slice(0, 20);
+
+    if (!entries.length) {
+      list.replaceChildren(h('li', { class: 'empty muted' }, t('recallHistoryEmpty')));
+      return;
+    }
+
+    list.replaceChildren(
+      ...entries.map((s) => {
+        const sub = d.subjects.find((x) => x.id === s.subjectId);
+        const techMeta = getTechniqueMeta(s.technique);
+        const when = `${jfmt(s.end, { day: 'numeric', month: 'short' })} · ${time(s.end)} · ${dur(s.end - s.start)}`;
+        const pills = [
+          techMeta ? h('span', { class: 'pill' }, t(techMeta.key)) : null,
+          s.difficulty != null ? h('span', { class: 'pill' }, t('difficultyShort', { n: num(s.difficulty) })) : null,
+          s.confidence != null ? h('span', { class: 'pill' }, t('confidenceShort', { n: num(s.confidence) })) : null,
+        ].filter((node): node is HTMLElement => node !== null);
+
+        return h(
+          'li',
+          { class: 'recall-entry' },
+          h(
+            'div',
+            { class: 'recall-entry-head' },
+            h('span', { class: 'dot', style: `background:${sub?.color ?? 'var(--border)'}` }),
+            h('strong', { class: 'sm grow' }, sub?.name ?? t('noSubject')),
+            h('span', { class: 'muted field-hint mono' }, when),
+          ),
+          s.preQuestion ? h('p', { class: 'recall-prompt sm' }, s.preQuestion) : null,
+          s.recallNote ? h('p', { class: 'recall-note sm' }, s.recallNote) : null,
+          pills.length ? h('div', { class: 'plan-meta' }, ...pills) : null,
+        );
+      }),
+    );
+  }
+
+  function render() {
+    const tm = timerOf();
+    if (document.activeElement !== questionInput) questionInput.value = tm.preQuestion ?? '';
+    renderSubjects();
+    renderTechniques();
+    renderHistory();
+  }
+
+  ready.then(() => {
+    render();
+    subscribe(render);
+
+    questionInput.addEventListener('input', () => setPreQuestion(questionInput.value));
+    $('study-start-btn').addEventListener('click', () => {
+      const d = getData();
+      const tm = timerOf(d);
+      if (tm.status !== 'running') {
+        if (!(tm.subjectId ?? d.settings.subjectId)) toast(t('noSubjectWarn'));
+        start();
+      }
+      location.hash = '#timer';
+    });
+    $('study-open-btn').addEventListener('click', () => {
+      location.hash = '#timer';
+    });
+  });
+</script>
