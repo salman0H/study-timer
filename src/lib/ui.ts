@@ -11,7 +11,12 @@ export interface Action<T extends string> {
  * Shows the shared <dialog id="app-dialog">. `body` may contain form fields;
  * read them from the returned `root` after it resolves.
  */
-export function ask<T extends string>(opts: { title: string; body?: string | Node; actions: Action<T>[] }): Promise<{ action: T | null; root: HTMLElement }> {
+export function ask<T extends string>(opts: {
+  title: string;
+  body?: string | Node;
+  actions: Action<T>[];
+  beforeClose?: (action: T, root: HTMLElement) => boolean;
+}): Promise<{ action: T | null; root: HTMLElement }> {
   const dlg = document.getElementById('app-dialog') as HTMLDialogElement;
   const root = dlg.querySelector<HTMLElement>('.dialog-body')!;
   dlg.querySelector('.dialog-title')!.textContent = opts.title;
@@ -42,8 +47,10 @@ export function ask<T extends string>(opts: { title: string; body?: string | Nod
       resolve({ action, root });
     };
     bar.onclick = (e) => {
-      const id = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
-      if (id) done(id as T);
+      const id = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action as T | undefined;
+      if (!id) return;
+      if (opts.beforeClose && !opts.beforeClose(id, root)) return;
+      done(id);
     };
     dlg.oncancel = (e) => {
       e.preventDefault();

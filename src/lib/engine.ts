@@ -14,6 +14,8 @@ export interface FocusSummary {
   sessionId: string;
   subjectId: string | null;
   preQuestion?: string;
+  bookTitle?: string;
+  isExtra?: boolean;
 }
 
 export interface PhaseEnd {
@@ -22,12 +24,20 @@ export interface PhaseEnd {
   sessionId?: string;
   subjectId?: string | null;
   preQuestion?: string;
+  bookTitle?: string;
+  isExtra?: boolean;
 }
 
 export interface SessionReflection {
   recallNote?: string;
   difficulty?: CognitiveScale;
   confidence?: CognitiveScale;
+}
+
+export interface ExtraReflection {
+  bookTitle?: string;
+  pagesRead?: number;
+  goldenQuote?: string;
 }
 
 const endListeners = new Set<(e: PhaseEnd) => void>();
@@ -57,6 +67,9 @@ const fresh = (d: AppData): TimerState => ({
   ...(d.settings.defaultTechnique ? { technique: d.settings.defaultTechnique } : {}),
 });
 
+const isExtraSubject = (d: AppData, subjectId: string | null) =>
+  !!subjectId && d.subjects.find((s) => s.id === subjectId)?.category === 'extra';
+
 const buildSession = (t: TimerState, start: number, end: number): Session => ({
   id: uid(),
   subjectId: t.subjectId!,
@@ -66,6 +79,7 @@ const buildSession = (t: TimerState, start: number, end: number): Session => ({
   ...(t.planId ? { planId: t.planId } : {}),
   ...(t.technique ? { technique: t.technique } : {}),
   ...(t.preQuestion ? { preQuestion: t.preQuestion } : {}),
+  ...(t.bookTitle ? { bookTitle: t.bookTitle } : {}),
 });
 
 export const timerOf = (d = getData()) => d.timer ?? fresh(d);
@@ -73,7 +87,7 @@ export const elapsedOf = (t: TimerState, now = Date.now()) => t.elapsed + (t.sta
 export const remainingOf = (t: TimerState, now = Date.now()) => (t.target == null ? null : Math.max(0, t.target - elapsedOf(t, now)));
 
 /** Records the running segment [segStart, at) as study time (focus only). Returns the saved session ID if logged. */
-function closeSegment(d: AppData, t: TimerState, at: number): string | undefined {
+function closeSegment(d: AppData, t: TimerState, at: number, recordPauseStart = false): string | undefined {
   if (t.status !== 'running' || t.segStart == null) return undefined;
   const end = Math.max(t.segStart, at);
   let sessionId: string | undefined;
@@ -86,6 +100,7 @@ function closeSegment(d: AppData, t: TimerState, at: number): string | undefined
   t.elapsed += end - t.segStart;
   t.segStart = null;
   t.status = 'paused';
+  t.pausedAt = recordPauseStart && t.phase === 'focus' ? end : null;
   return sessionId;
 }
 
@@ -93,16 +108,27 @@ export function start(now = Date.now()) {
   update((d) => {
     const t = timerOf(d);
     if (t.status === 'running') return;
+    if (t.status === 'paused' && t.phase === 'focus' && t.pausedAt != null && now - t.pausedAt >= 1000) {
+      d.pauses ??= [];
+      d.pauses.push({
+        id: uid(),
+        subjectId: t.subjectId,
+        start: t.pausedAt,
+        end: now,
+        mode: t.mode,
+      });
+    }
     t.subjectId ??= d.settings.subjectId;
     t.status = 'running';
     t.segStart = now;
+    t.pausedAt = null;
     t.heartbeat = now;
     d.timer = t;
   });
 }
 
 export function pause(at = Date.now()) {
-  update((d) => d.timer && void closeSegment(d, d.timer, at));
+  update((d) => d.timer && void closeSegment(d, d.timer, at, true));
 }
 
 export const toggle = () => (timerOf().status === 'running' ? pause() : start());
@@ -114,13 +140,16 @@ export function reset(): FocusSummary | null {
     const t = d.timer;
     if (t) {
       const wasFocus = t.phase === 'focus';
-      const closedId = closeSegment(d, t, Date.now());
+      const closedId = closeSegment(d, t, Date.now(), false);
       const candidate = wasFocus ? closedId ?? lastFocusSessionId : null;
       if (candidate && d.sessions.some((s) => s.id === candidate)) {
+        const extra = isExtraSubject(d, t.subjectId);
         summary = {
           sessionId: candidate,
           subjectId: t.subjectId,
           ...(t.preQuestion ? { preQuestion: t.preQuestion } : {}),
+          ...(t.bookTitle ? { bookTitle: t.bookTitle } : {}),
+          ...(extra ? { isExtra: true } : {}),
         };
       }
     }
@@ -132,7 +161,7 @@ export function reset(): FocusSummary | null {
 
 export function setMode(mode: Mode) {
   update((d) => {
-    if (d.timer) closeSegment(d, d.timer, Date.now());
+    if (d.timer) closeSegment(d, d.timer, Date.now(), false);
     lastFocusSessionId = null;
     d.settings.mode = mode;
     d.timer = null;
@@ -143,14 +172,68 @@ export function setMode(mode: Mode) {
 export function setSubject(id: string | null) {
   update((d) => {
     d.settings.subjectId = id;
+    const sub = id ? d.subjects.find((s) => s.id === id) : undefined;
     const t = d.timer;
-    if (!t) return;
+    if (!t) {
+      if (sub?.category === 'extra' && sub.defaultBookTitle) {
+        const next = fresh(d);
+        next.subjectId = id;
+        next.bookTitle = sub.defaultBookTitle;
+        d.timer = next;
+      }
+      return;
+    }
     const wasRunning = t.status === 'running';
     const now = Date.now();
-    closeSegment(d, t, now);
+    closeSegment(d, t, now, false);
     t.subjectId = id;
+    t.pausedAt = null;
+    if (sub?.category === 'extra') {
+      if (sub.defaultBookTitle) t.bookTitle = sub.defaultBookTitle;
+      else delete t.bookTitle;
+    } else {
+      delete t.bookTitle;
+    }
     if (wasRunning) Object.assign(t, { status: 'running', segStart: now });
   });
+}
+
+/** Sets or clears the optional book/activity title for an extracurricular session without full re-render. */
+export function setBookTitle(value: string) {
+  const clean = value.trim().slice(0, 140);
+  const current = timerOf().bookTitle ?? '';
+  if (clean === current) return;
+  update(
+    (d) => {
+      if (!d.timer && !clean) return;
+      const t = timerOf(d);
+      if (clean) t.bookTitle = clean;
+      else delete t.bookTitle;
+      d.timer = t;
+    },
+    { silent: true },
+  );
+}
+
+/** Saves optional extracurricular metadata (book title, pages read, golden quote) on an existing session. */
+export function saveExtraReflection(sessionId: string, reflection: ExtraReflection): boolean {
+  if (!getData().sessions.some((s) => s.id === sessionId)) return false;
+  update((d) => {
+    const s = d.sessions.find((x) => x.id === sessionId);
+    if (!s) return;
+    const title = reflection.bookTitle?.trim().slice(0, 140);
+    if (title) s.bookTitle = title;
+    else if ('bookTitle' in reflection) delete s.bookTitle;
+    if (reflection.pagesRead != null && Number.isInteger(reflection.pagesRead) && reflection.pagesRead >= 0) {
+      s.pagesRead = reflection.pagesRead;
+    } else if ('pagesRead' in reflection) {
+      delete s.pagesRead;
+    }
+    const quote = reflection.goldenQuote?.trim().slice(0, 1000);
+    if (quote) s.goldenQuote = quote;
+    else if ('goldenQuote' in reflection) delete s.goldenQuote;
+  });
+  return true;
 }
 
 /** Updates the active study technique, splitting a running focus segment for accurate attribution. */
@@ -223,7 +306,9 @@ function advance(d: AppData, t: TimerState, at: number, auto: boolean) {
   const wasFocus = t.phase === 'focus';
   const subjectId = t.subjectId;
   const preQuestion = t.preQuestion;
-  const closedId = closeSegment(d, t, at);
+  const bookTitle = t.bookTitle;
+  const extra = isExtraSubject(d, subjectId);
+  const closedId = closeSegment(d, t, at, false);
   const candidate = wasFocus ? closedId ?? lastFocusSessionId : null;
   const sessionId = candidate && d.sessions.some((s) => s.id === candidate) ? candidate : undefined;
   const ended: PhaseEnd = {
@@ -231,11 +316,15 @@ function advance(d: AppData, t: TimerState, at: number, auto: boolean) {
     mode: t.mode,
     ...(sessionId ? { sessionId, subjectId } : {}),
     ...(wasFocus && preQuestion ? { preQuestion } : {}),
+    ...(wasFocus && bookTitle ? { bookTitle } : {}),
+    ...(wasFocus && extra ? { isExtra: true } : {}),
   };
   if (wasFocus) {
     delete t.preQuestion;
+    delete t.bookTitle;
     lastFocusSessionId = null;
   }
+  t.pausedAt = null;
   if (t.mode === 'pomodoro') {
     if (wasFocus) t.cycle += 1;
     t.phase = wasFocus ? 'break' : 'focus';
@@ -245,7 +334,7 @@ function advance(d: AppData, t: TimerState, at: number, auto: boolean) {
     t.status = run ? 'running' : 'paused';
     t.segStart = run ? at : null;
   } else {
-    Object.assign(t, { status: 'idle', elapsed: 0, segStart: null, target: targetFor(d, t.mode, 'focus', 0) });
+    Object.assign(t, { status: 'idle', elapsed: 0, segStart: null, pausedAt: null, target: targetFor(d, t.mode, 'focus', 0) });
   }
   if (auto) queueMicrotask(() => endListeners.forEach((fn) => fn(ended)));
 }

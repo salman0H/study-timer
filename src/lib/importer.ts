@@ -3,6 +3,7 @@ import type {
   CognitiveScale,
   MasteryLevel,
   Mode,
+  PauseGap,
   Plan,
   PlanChunk,
   PlanInput,
@@ -11,6 +12,7 @@ import type {
   Session,
   StudyTechnique,
   Subject,
+  SubjectCategory,
   TimerState,
 } from './types';
 import { defaultSettings, PALETTE, uid } from './model';
@@ -19,6 +21,7 @@ import { jToDate, parseJ } from './jalali';
 type Any = Record<string, any>;
 const MODES: readonly Mode[] = ['stopwatch', 'pomodoro', 'countdown'];
 const STATUSES: readonly PlanStatus[] = ['pending', 'done', 'partial', 'missed', 'dropped'];
+const CATEGORIES: readonly SubjectCategory[] = ['study', 'extra'];
 const TECHNIQUES: readonly StudyTechnique[] = [
   'retrieval',
   'spaced_review',
@@ -71,12 +74,20 @@ export function normalizeBackup(raw: Any): AppData | null {
   const subjects: Subject[] = raw.subjects
     .filter((s: Any) => s?.id && s?.name)
     .map((s: Any, i: number) => {
+      const category = asEnum(CATEGORIES, s.category);
+      const defaultBookTitle = asText(s.defaultBookTitle, 140);
+      const totalPages = asNonNegInt(s.totalPages);
+      const activityNote = asText(s.activityNote, 300);
       const examDate = asPosTs(s.examDate);
       const mastery = asEnum(MASTERIES, s.mastery);
       return {
         id: String(s.id),
         name: String(s.name).slice(0, 60),
         color: s.color || PALETTE[i % PALETTE.length],
+        ...(category === 'extra' ? { category: 'extra' as const } : {}),
+        ...(defaultBookTitle !== undefined ? { defaultBookTitle } : {}),
+        ...(totalPages !== undefined ? { totalPages } : {}),
+        ...(activityNote !== undefined ? { activityNote } : {}),
         archived: !!s.archived,
         ...(examDate !== undefined ? { examDate } : {}),
         ...(mastery !== undefined ? { mastery } : {}),
@@ -94,6 +105,9 @@ export function normalizeBackup(raw: Any): AppData | null {
       const recallNote = asText(s.recallNote, 2000);
       const difficulty = asScale(s.difficulty);
       const confidence = asScale(s.confidence);
+      const bookTitle = asText(s.bookTitle, 140);
+      const pagesRead = asNonNegInt(s.pagesRead);
+      const goldenQuote = asText(s.goldenQuote, 1000);
       return {
         id: String(s.id || uid()),
         subjectId: String(s.subjectId),
@@ -106,9 +120,29 @@ export function normalizeBackup(raw: Any): AppData | null {
         ...(recallNote !== undefined ? { recallNote } : {}),
         ...(difficulty !== undefined ? { difficulty } : {}),
         ...(confidence !== undefined ? { confidence } : {}),
+        ...(bookTitle !== undefined ? { bookTitle } : {}),
+        ...(pagesRead !== undefined ? { pagesRead } : {}),
+        ...(goldenQuote !== undefined ? { goldenQuote } : {}),
       };
     })
     .filter((x: Session | null): x is Session => x !== null);
+
+  const pauses: PauseGap[] = Array.isArray(raw.pauses)
+    ? raw.pauses
+        .map((p: Any): PauseGap | null => {
+          const start = ts(p?.start);
+          const end = ts(p?.end);
+          if (!(start > 0) || !(end > start)) return null;
+          return {
+            id: String(p.id || uid()),
+            subjectId: p.subjectId ? String(p.subjectId) : null,
+            start,
+            end,
+            mode: MODES.includes(p.mode) ? p.mode : 'stopwatch',
+          };
+        })
+        .filter((x: PauseGap | null): x is PauseGap => x !== null)
+    : [];
 
   const plans: Plan[] = (raw.plans ?? [])
     .map((p: Any): Plan | null => {
@@ -162,21 +196,26 @@ export function normalizeBackup(raw: Any): AppData | null {
   if (googleClientId) settings.googleClientId = googleClientId;
   else delete settings.googleClientId;
 
-  // Preserve active v2 timer while stripping malformed optional cognitive fields.
+  // Preserve active v2 timer while stripping malformed optional metadata.
   const timer: TimerState | null = raw.version === 2 && raw.timer && typeof raw.timer === 'object' ? { ...raw.timer } : null;
   if (timer) {
     const technique = asEnum(TECHNIQUES, timer.technique);
     const preQuestion = asText(timer.preQuestion, 300);
     const planId = asText(timer.planId, 80);
+    const bookTitle = asText(timer.bookTitle, 140);
+    const pausedAt = asPosTs(timer.pausedAt);
     if (technique) timer.technique = technique;
     else delete timer.technique;
     if (preQuestion) timer.preQuestion = preQuestion;
     else delete timer.preQuestion;
     if (planId) timer.planId = planId;
     else delete timer.planId;
+    if (bookTitle) timer.bookTitle = bookTitle;
+    else delete timer.bookTitle;
+    timer.pausedAt = pausedAt ?? null;
   }
 
-  return { version: 2, settings, subjects, sessions, plans, timer, updatedAt: num(raw.updatedAt) || Date.now() };
+  return { version: 2, settings, subjects, sessions, pauses, plans, timer, updatedAt: num(raw.updatedAt) || Date.now() };
 }
 
 /** Plain JSON schedule: [{ subject, title, jalaliDate, startTime, endTime, kind?, technique?, chunks? }]. */

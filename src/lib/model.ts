@@ -27,6 +27,7 @@ export const emptyData = (): AppData => ({
   settings: defaultSettings(),
   subjects: [],
   sessions: [],
+  pauses: [],
   plans: [],
   timer: null,
   updatedAt: Date.now(),

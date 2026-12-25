@@ -15,6 +15,10 @@ const numbers = [
       <div class="card-head"><h3 data-i18n="subjects"></h3></div>
       <form id="subject-form" class="row">
         <input name="name" required maxlength="60" data-i18n-ph="subjectPh" autocomplete="off" />
+        <select name="category" class="subject-cat-select" data-i18n-label="category">
+          <option value="study" data-i18n="categoryStudy"></option>
+          <option value="extra" data-i18n="categoryExtra"></option>
+        </select>
         <button class="btn primary" type="submit" data-i18n="add"></button>
       </form>
       <ul class="subject-list" id="subject-list"></ul>
@@ -87,7 +91,7 @@ const numbers = [
   import { t } from '../lib/i18n';
   import { ask, confirmDialog, download, h, pickFile, toast } from '../lib/ui';
   import { enableNotifications } from '../lib/sound';
-  import type { Settings } from '../lib/types';
+  import type { Settings, SubjectCategory } from '../lib/types';
 
   const $ = (id: string) => document.getElementById(id)!;
   const view = $('view-settings');
@@ -102,6 +106,20 @@ const numbers = [
         name.onchange = () => name.value.trim() && update((x) => void (x.subjects.find((y) => y.id === s.id)!.name = name.value.trim()));
         const color = h('input', { type: 'color', value: s.color, 'aria-label': 'color' }) as HTMLInputElement;
         color.onchange = () => update((x) => void (x.subjects.find((y) => y.id === s.id)!.color = color.value));
+        const cat = h(
+          'select',
+          { class: 'subject-cat-select', 'aria-label': t('category') },
+          h('option', { value: 'study' }, t('categoryStudy')),
+          h('option', { value: 'extra' }, t('categoryExtra')),
+        ) as HTMLSelectElement;
+        cat.value = s.category === 'extra' ? 'extra' : 'study';
+        cat.onchange = () =>
+          update((x) => {
+            const target = x.subjects.find((y) => y.id === s.id);
+            if (!target) return;
+            if (cat.value === 'extra') target.category = 'extra';
+            else delete target.category;
+          });
         const arch = h('button', { class: 'btn sm ghost', type: 'button' }, t(s.archived ? 'unarchive' : 'archive'));
         arch.onclick = () => update((x) => void (x.subjects.find((y) => y.id === s.id)!.archived = !s.archived));
         const del = h(
@@ -113,7 +131,7 @@ const numbers = [
           if (!(await confirmDialog(t('deleteSubjectConfirm', { name: s.name }), t('delete'), true))) return;
           deleteSubject(s.id);
         };
-        return h('li', { class: s.archived ? 'archived' : '' }, color, name, arch, del);
+        return h('li', { class: s.archived ? 'archived' : '' }, color, name, cat, arch, del);
       }),
     );
   }
@@ -192,10 +210,12 @@ const numbers = [
     $('subject-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const input = field('name');
+      const catSel = field<HTMLSelectElement>('category');
       const name = input.value.trim();
       if (!name) return;
+      const category = (catSel.value === 'extra' ? 'extra' : 'study') as SubjectCategory;
       update((d) => {
-        const id = ensureSubject(d, name);
+        const id = ensureSubject(d, name, category);
         d.settings.subjectId ??= id;
       });
       input.value = '';

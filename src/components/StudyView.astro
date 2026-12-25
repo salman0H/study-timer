@@ -54,35 +54,18 @@
 </section>
 
 <script>
-  import { ready, getData, subscribe, update } from '../lib/store';
+  import { ready, getData, subscribe } from '../lib/store';
   import { setPreQuestion, setSubject, setTechnique, start, timerOf } from '../lib/engine';
-  import { deleteSubject, ensureSubject } from '../lib/planner';
+  import { deleteSubject } from '../lib/planner';
+  import { openAddSubjectDialog } from '../lib/subjectDialog';
   import { getTechniqueMeta, TECHNIQUES, type TechniqueMeta } from '../lib/techniques';
   import { dur, jfmt, num, t, time } from '../lib/i18n';
-  import { ask, confirmDialog, h, toast } from '../lib/ui';
+  import { confirmDialog, h, toast } from '../lib/ui';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const questionInput = $<HTMLInputElement>('study-pre-question');
   const guideEl = $('study-tech-guide');
   const tipEl = $('study-technique-tip');
-
-  async function quickAddSubject() {
-    const input = h('input', { name: 'name', placeholder: t('subjectPh'), maxlength: '60', required: true, autocomplete: 'off' }) as HTMLInputElement;
-    const { action } = await ask({
-      title: t('addSubject'),
-      body: input,
-      actions: [
-        { id: 'cancel', label: t('cancel') },
-        { id: 'ok', label: t('add'), variant: 'primary' },
-      ],
-    });
-    const name = input.value.trim();
-    if (action === 'ok' && name) {
-      let id = '';
-      update((d) => void (id = ensureSubject(d, name)));
-      setSubject(id);
-    }
-  }
 
   /** Builds structured explanation content shared by hover tooltips and the inline guide box. */
   function buildTechniqueBody(item: TechniqueMeta, headClass: string) {
@@ -124,7 +107,7 @@
       return h('div', { class: 'subject-pill', role: 'presentation', 'data-selected': String(isSelected) }, btn, del);
     });
     const addBtn = h('button', { type: 'button', class: 'subject-chip add', title: t('addSubject') }, '+ ', active.length ? t('addSubject') : t('addSubjectFirst'));
-    addBtn.onclick = quickAddSubject;
+    addBtn.onclick = () => void openAddSubjectDialog();
     $('study-subject-bar').replaceChildren(...pills, addBtn);
   }
 
@@ -164,7 +147,7 @@
     const d = getData();
     const list = $('recall-history-list');
     const entries = d.sessions
-      .filter((s) => s.recallNote || s.preQuestion || s.difficulty != null || s.confidence != null)
+      .filter((s) => s.recallNote || s.preQuestion || s.difficulty != null || s.confidence != null || s.bookTitle || s.pagesRead != null || s.goldenQuote)
       .sort((a, b) => b.end - a.end)
       .slice(0, 20);
 
@@ -179,6 +162,8 @@
         const techMeta = getTechniqueMeta(s.technique);
         const when = `${jfmt(s.end, { day: 'numeric', month: 'short' })} · ${time(s.end)} · ${dur(s.end - s.start)}`;
         const pills = [
+          s.bookTitle ? h('span', { class: 'pill extra-pill' }, s.bookTitle) : null,
+          s.pagesRead != null ? h('span', { class: 'pill' }, t('pagesShort', { n: num(s.pagesRead) })) : null,
           techMeta ? h('span', { class: 'pill' }, t(techMeta.key)) : null,
           s.difficulty != null ? h('span', { class: 'pill' }, t('difficultyShort', { n: num(s.difficulty) })) : null,
           s.confidence != null ? h('span', { class: 'pill' }, t('confidenceShort', { n: num(s.confidence) })) : null,
@@ -192,10 +177,11 @@
             { class: 'recall-entry-head' },
             h('span', { class: 'dot', style: `background:${sub?.color ?? 'var(--border)'}` }),
             h('strong', { class: 'sm grow' }, sub?.name ?? t('noSubject')),
-            h('span', { class: 'muted field-hint mono' }, when),
+            h('span', { class: 'entry-meta mono' }, when),
           ),
           s.preQuestion ? h('p', { class: 'recall-prompt sm' }, s.preQuestion) : null,
           s.recallNote ? h('p', { class: 'recall-note sm' }, s.recallNote) : null,
+          s.goldenQuote ? h('p', { class: 'quote-box sm' }, s.goldenQuote) : null,
           pills.length ? h('div', { class: 'plan-meta' }, ...pills) : null,
         );
       }),

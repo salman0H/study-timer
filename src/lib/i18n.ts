@@ -173,12 +173,41 @@ const dict = {
     addReviews: 'افزودن مرورها',
     reviewsAdded: '{n} جلسهٔ مرور اضافه شد',
     chunksProgress: '{done}/{total}',
+    // Extracurricular & pause tracking
+    category: 'دسته‌بندی',
+    categoryStudy: 'درس',
+    categoryExtra: 'فوق‌برنامه',
+    bookTitleLabel: 'نام کتاب یا عنوان (اختیاری)',
+    bookTitlePh: 'مثلاً عادت‌های اتمی…',
+    totalPagesLabel: 'تعداد کل صفحات (اختیاری)',
+    totalPagesPh: 'مثلاً ۳۲۰',
+    activityNoteLabel: 'هدف یا توضیح کوتاه فعالیت (اختیاری)',
+    activityNotePh: 'مثلاً روزی ۲۰ صفحه قبل از خواب…',
+    errNameRequired: 'نام درس یا فعالیت را وارد کنید',
+    errNameTooLong: 'حداکثر ۶۰ کاراکتر مجاز است',
+    errPagesInvalid: 'عدد صحیح و معتبر وارد کنید',
+    extraPromptTitle: 'ثبت جزییات فعالیت فوق‌برنامه',
+    pagesReadLabel: 'تعداد صفحات خوانده‌شده (اختیاری)',
+    pagesReadPh: 'مثلاً ۲۰',
+    goldenQuoteLabel: 'جملهٔ طلایی یا نکتهٔ ماندگار (اختیاری)',
+    goldenQuotePh: 'جمله‌ای که دوست داری یادت بماند…',
+    pagesShort: '{n} صفحه',
     // Report
     week: 'هفته',
     prevWeek: 'هفتهٔ قبل',
     nextWeek: 'هفتهٔ بعد',
     thisWeek: 'این هفته',
     total: 'مجموع',
+    studyTotal: 'مطالعهٔ درسی',
+    extraTotal: 'فوق‌برنامه',
+    pauseTotal: 'مکث بین مطالعه',
+    pauseSub: '{n} مکث · میانگین {avg}',
+    noPauses: 'بدون مکث',
+    chartLegendStudy: 'درس',
+    chartLegendExtra: 'فوق‌برنامه',
+    weeklyChartTitle: 'روند مطالعه و فوق‌برنامه در هفته',
+    distributionTitle: 'سهم هر درس و فعالیت',
+    extraLogsTitle: 'کتاب‌ها و جملات طلایی این هفته',
     dailyAvg: 'میانگین روزانه',
     bestDay: 'بهترین روز',
     planRate: 'انجام برنامه‌ها',
@@ -232,6 +261,7 @@ const dict = {
     saved: 'ذخیره شد',
     h: 'س',
     m: 'د',
+    s: 'ث',
   },
   en: {
     appName: 'Study Timer',
@@ -405,12 +435,41 @@ const dict = {
     addReviews: 'Add reviews',
     reviewsAdded: '{n} review sessions scheduled',
     chunksProgress: '{done}/{total}',
+    // Extracurricular & pause tracking
+    category: 'Category',
+    categoryStudy: 'Study',
+    categoryExtra: 'Extracurricular',
+    bookTitleLabel: 'Book or activity title (optional)',
+    bookTitlePh: 'e.g. Atomic Habits…',
+    totalPagesLabel: 'Total pages (optional)',
+    totalPagesPh: 'e.g. 320',
+    activityNoteLabel: 'Short goal or note (optional)',
+    activityNotePh: 'e.g. 20 pages before sleep…',
+    errNameRequired: 'Please enter a name',
+    errNameTooLong: 'Maximum 60 characters allowed',
+    errPagesInvalid: 'Enter a valid whole number',
+    extraPromptTitle: 'Extracurricular session notes',
+    pagesReadLabel: 'Pages read (optional)',
+    pagesReadPh: 'e.g. 20',
+    goldenQuoteLabel: 'Golden quote or takeaway (optional)',
+    goldenQuotePh: 'A memorable line worth keeping…',
+    pagesShort: '{n} pages',
     // Report
     week: 'Week',
     prevWeek: 'Previous week',
     nextWeek: 'Next week',
     thisWeek: 'This week',
     total: 'Total',
+    studyTotal: 'Academic study',
+    extraTotal: 'Extracurricular',
+    pauseTotal: 'Pause gaps',
+    pauseSub: '{n} pauses · avg {avg}',
+    noPauses: 'No pauses',
+    chartLegendStudy: 'Study',
+    chartLegendExtra: 'Extracurricular',
+    weeklyChartTitle: 'Weekly study & extracurricular trend',
+    distributionTitle: 'Breakdown by subject',
+    extraLogsTitle: 'Books & golden quotes this week',
     dailyAvg: 'Daily average',
     bestDay: 'Best day',
     planRate: 'Plans completed',
@@ -464,6 +523,7 @@ const dict = {
     saved: 'Saved',
     h: 'h',
     m: 'm',
+    s: 's',
   },
 } as const;
 
@@ -479,8 +539,12 @@ export function t(key: Key, vars: Record<string, string | number> = {}): string 
 
 export const num = (n: number) => new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(n);
 
-/** 5400000 → "1h 30m" / "۱س ۳۰د" */
+/** 5400000 → "1h 30m" / "۱س ۳۰د"; sub-minute positive durations show seconds. */
 export function dur(ms: number): string {
+  if (ms > 0 && ms < 60_000) {
+    const sec = Math.max(1, Math.round(ms / 1000));
+    return `${num(sec)}${t('s')}`;
+  }
   const totalMin = Math.round(ms / 60000);
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;

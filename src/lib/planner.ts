@@ -1,4 +1,4 @@
-import type { AppData, Plan, PlanChunk, PlanInput, PlanStatus } from './types';
+import type { AppData, Plan, PlanChunk, PlanInput, PlanStatus, SubjectCategory } from './types';
 import { addDays, dayDiff } from './jalali';
 import { getData, PALETTE, uid, update } from './store';
 
@@ -71,15 +71,34 @@ function createPlanRecord(subjectId: string, it: PlanInput): Plan {
 }
 
 /** Finds a subject by name (case-insensitive) or creates it. Call inside update(). */
-export function ensureSubject(d: AppData, name: string): string {
+export function ensureSubject(
+  d: AppData,
+  name: string,
+  category: SubjectCategory = 'study',
+  extra?: { defaultBookTitle?: string; totalPages?: number; activityNote?: string },
+): string {
   const clean = name.trim().slice(0, 60);
   const found = d.subjects.find((s) => s.name.toLowerCase() === clean.toLowerCase());
   if (found) {
     found.archived = false;
+    if (category === 'extra') {
+      found.category = 'extra';
+      if (extra?.defaultBookTitle) found.defaultBookTitle = extra.defaultBookTitle;
+      if (extra?.totalPages !== undefined) found.totalPages = extra.totalPages;
+      if (extra?.activityNote) found.activityNote = extra.activityNote;
+    }
     return found.id;
   }
   const id = uid();
-  d.subjects.push({ id, name: clean, color: PALETTE[d.subjects.length % PALETTE.length] });
+  d.subjects.push({
+    id,
+    name: clean,
+    color: PALETTE[d.subjects.length % PALETTE.length],
+    ...(category === 'extra' ? { category: 'extra' } : {}),
+    ...(extra?.defaultBookTitle ? { defaultBookTitle: extra.defaultBookTitle } : {}),
+    ...(extra?.totalPages !== undefined ? { totalPages: extra.totalPages } : {}),
+    ...(extra?.activityNote ? { activityNote: extra.activityNote } : {}),
+  });
   return id;
 }
 
@@ -100,11 +119,12 @@ export function setSubjectExamDate(subjectId: string, examDate: number | undefin
   });
 }
 
-/** Permanently deletes a subject together with its logged sessions and scheduled plans. */
+/** Permanently deletes a subject together with its logged sessions, pauses, and scheduled plans. */
 export function deleteSubject(subjectId: string) {
   update((d) => {
     d.subjects = d.subjects.filter((s) => s.id !== subjectId);
     d.sessions = d.sessions.filter((s) => s.subjectId !== subjectId);
+    if (d.pauses) d.pauses = d.pauses.filter((p) => p.subjectId !== subjectId);
     d.plans = d.plans.filter((p) => p.subjectId !== subjectId);
     if (d.settings.subjectId === subjectId) d.settings.subjectId = null;
     if (d.timer?.subjectId === subjectId) d.timer = null;

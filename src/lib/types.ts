@@ -4,6 +4,7 @@ export type Mode = 'stopwatch' | 'pomodoro' | 'countdown';
 export type Phase = 'focus' | 'break';
 export type TimerStatus = 'idle' | 'running' | 'paused';
 export type PlanStatus = 'pending' | 'done' | 'partial' | 'missed' | 'dropped';
+export type SubjectCategory = 'study' | 'extra';
 
 /**
  * Evidence-based study techniques grouped by relative utility (Dunlosky et al., Bjork, Paivio/Mayer):
@@ -40,6 +41,14 @@ export interface Subject {
   id: string;
   name: string;
   color: string;
+  /** Distinguishes core academic subjects ('study') from extracurricular activities ('extra'). */
+  category?: SubjectCategory;
+  /** Optional default book/activity title for extracurricular items. */
+  defaultBookTitle?: string;
+  /** Optional total pages of the book for extracurricular reading activities. */
+  totalPages?: number;
+  /** Optional short note or goal for an extracurricular activity. */
+  activityNote?: string;
   archived?: boolean;
   /** Optional target or exam date (epoch ms) for calculating spacing gaps (10–20% rule). */
   examDate?: number;
@@ -47,7 +56,7 @@ export interface Subject {
   mastery?: MasteryLevel;
 }
 
-/** One continuous block of focused study (epoch ms). */
+/** One continuous block of focused study or extracurricular activity (epoch ms). */
 export interface Session {
   id: string;
   subjectId: string;
@@ -66,6 +75,21 @@ export interface Session {
   difficulty?: CognitiveScale;
   /** Post-retrieval confidence in retaining the material. */
   confidence?: CognitiveScale;
+  /** Optional book or activity title for extracurricular sessions. */
+  bookTitle?: string;
+  /** Optional number of pages read during an extracurricular reading session. */
+  pagesRead?: number;
+  /** Optional memorable quote or takeaway captured after an extracurricular session. */
+  goldenQuote?: string;
+}
+
+/** Recorded pause-to-resume interval during a focus session (epoch ms). */
+export interface PauseGap {
+  id: string;
+  subjectId: string | null;
+  start: number;
+  end: number;
+  mode: Mode;
 }
 
 export interface Plan {
@@ -127,10 +151,14 @@ export interface TimerState {
   subjectId: string | null;
   /** Last time the app confirmed the timer was alive. */
   heartbeat: number;
+  /** Timestamp when the current focus phase was paused, used to measure pause-to-resume gaps. */
+  pausedAt?: number | null;
   /** Cognitive metadata attached to the active timer session. */
   technique?: StudyTechnique;
   preQuestion?: string;
   planId?: string;
+  /** Optional book or title entered for an active extracurricular session. */
+  bookTitle?: string;
 }
 
 export interface AppData {
@@ -138,6 +166,8 @@ export interface AppData {
   settings: Settings;
   subjects: Subject[];
   sessions: Session[];
+  /** Recorded gaps between pausing and resuming focus sessions. */
+  pauses?: PauseGap[];
   plans: Plan[];
   timer: TimerState | null;
   updatedAt: number;

@@ -10,6 +10,17 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
 
     <div class="subject-bar" id="subject-bar" role="listbox" data-i18n-label="subject"></div>
 
+    <div class="extra-book-bar" id="extra-book-wrap" hidden>
+      <input
+        id="extra-book-input"
+        type="text"
+        maxlength="140"
+        autocomplete="off"
+        data-i18n-ph="bookTitlePh"
+        data-i18n-label="bookTitleLabel"
+      />
+    </div>
+
     <div class="dial" id="dial">
       <svg viewBox="0 0 200 200" class="ring" aria-hidden="true">
         <circle cx="100" cy="100" r="92" class="ring-track"></circle>
@@ -41,13 +52,15 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
 </section>
 
 <script>
-  import { ready, getData, subscribe, update } from '../lib/store';
+  import { ready, getData, subscribe } from '../lib/store';
   import {
     elapsedOf,
     onPhaseEnd,
     remainingOf,
     reset,
+    saveExtraReflection,
     saveSessionReflection,
+    setBookTitle,
     setMode,
     setSubject,
     skip,
@@ -55,8 +68,10 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
     toggle,
     type FocusSummary,
   } from '../lib/engine';
-  import { deleteSubject, ensureSubject } from '../lib/planner';
+  import { deleteSubject } from '../lib/planner';
+  import { openAddSubjectDialog } from '../lib/subjectDialog';
   import { getTechniqueMeta } from '../lib/techniques';
+  import { validateExtraSessionForm, type ExtraSessionFormValues } from '../lib/validation';
   import { clock, num, t } from '../lib/i18n';
   import { ask, confirmDialog, h, toast } from '../lib/ui';
   import { onWakeChange, wakeSupported } from '../lib/wakelock';
@@ -65,24 +80,8 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
   const SCALES: readonly CognitiveScale[] = [1, 2, 3, 4, 5];
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const ring = $<SVGCircleElement & HTMLElement>('ring-progress');
-
-  async function quickAddSubject() {
-    const input = h('input', { name: 'name', placeholder: t('subjectPh'), maxlength: '60', required: true, autocomplete: 'off' }) as HTMLInputElement;
-    const { action } = await ask({
-      title: t('addSubject'),
-      body: input,
-      actions: [
-        { id: 'cancel', label: t('cancel') },
-        { id: 'ok', label: t('add'), variant: 'primary' },
-      ],
-    });
-    const name = input.value.trim();
-    if (action === 'ok' && name) {
-      let id = '';
-      update((d) => void (id = ensureSubject(d, name)));
-      setSubject(id);
-    }
-  }
+  const bookWrap = $('extra-book-wrap');
+  const bookInput = $<HTMLInputElement>('extra-book-input');
 
   /** Builds a toggleable 1–5 rating control for the post-session recall dialog. */
   function buildScaleField(label: string, legend: string, onChange: (val: CognitiveScale | undefined) => void) {
@@ -106,8 +105,89 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
   }
 
   let recallOpen = false;
-  /** Prompts for brief free recall after a logged focus session finishes. */
+
+  /** Prompts for optional book title, pages read, and golden quote after an extracurricular session. */
+  async function openExtraPrompt(ctx: FocusSummary) {
+    const dlg = document.getElementById('app-dialog') as HTMLDialogElement | null;
+    if (recallOpen || dlg?.open) return;
+    recallOpen = true;
+    try {
+      const titleInput = h('input', {
+        name: 'bookTitle',
+        type: 'text',
+        maxlength: '140',
+        value: ctx.bookTitle ?? '',
+        placeholder: t('bookTitlePh'),
+        autocomplete: 'off',
+      }) as HTMLInputElement;
+      const pagesInput = h('input', {
+        name: 'pagesRead',
+        type: 'text',
+        inputmode: 'numeric',
+        maxlength: '6',
+        placeholder: t('pagesReadPh'),
+        autocomplete: 'off',
+      }) as HTMLInputElement;
+      const pagesErr = h('span', { class: 'field-error', hidden: true });
+      const quoteInput = h('textarea', {
+        name: 'goldenQuote',
+        rows: '3',
+        maxlength: '1000',
+        placeholder: t('goldenQuotePh'),
+      }) as HTMLTextAreaElement;
+
+      const body = h(
+        'div',
+        { class: 'recall-form' },
+        h('label', { class: 'field' }, h('span', {}, t('bookTitleLabel')), titleInput),
+        h('label', { class: 'field' }, h('span', {}, t('pagesReadLabel')), pagesInput, pagesErr),
+        h('label', { class: 'field' }, h('span', {}, t('goldenQuoteLabel')), quoteInput),
+      );
+
+      let validated: ExtraSessionFormValues | null = null;
+      const { action } = await ask({
+        title: t('extraPromptTitle'),
+        body,
+        actions: [
+          { id: 'skip', label: t('skipPrompt') },
+          { id: 'save', label: t('save'), variant: 'primary' },
+        ],
+        beforeClose: (act) => {
+          if (act !== 'save') return true;
+          const res = validateExtraSessionForm({
+            bookTitle: titleInput.value,
+            pagesRead: pagesInput.value,
+            goldenQuote: quoteInput.value,
+          });
+          if (!res.ok) {
+            if (res.errors.pagesRead) {
+              pagesErr.textContent = t(res.errors.pagesRead);
+              pagesErr.hidden = false;
+              pagesInput.focus();
+            }
+            return false;
+          }
+          pagesErr.hidden = true;
+          validated = res.data;
+          return true;
+        },
+      });
+
+      if (action === 'save' && validated) {
+        const v = validated as ExtraSessionFormValues;
+        if (v.bookTitle || v.pagesRead !== undefined || v.goldenQuote) {
+          const saved = saveExtraReflection(ctx.sessionId, v);
+          if (saved) toast(t('saved'));
+        }
+      }
+    } finally {
+      recallOpen = false;
+    }
+  }
+
+  /** Prompts for brief free recall after a logged academic focus session finishes. */
   async function openRecallPrompt(ctx: FocusSummary) {
+    if (ctx.isExtra) return openExtraPrompt(ctx);
     const dlg = document.getElementById('app-dialog') as HTMLDialogElement | null;
     if (recallOpen || dlg?.open || getData().settings.enableCognitivePrompts === false) return;
     recallOpen = true;
@@ -161,11 +241,13 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
     const active = d.subjects.filter((s) => !s.archived);
     const pills = active.map((s) => {
       const isSelected = s.id === selected;
+      const isExtra = s.category === 'extra';
       const btn = h(
         'button',
         { type: 'button', role: 'option', class: 'subject-chip', 'aria-selected': String(isSelected) },
         h('span', { class: 'dot', style: `background:${s.color}` }),
         s.name,
+        isExtra ? h('span', { class: 'extra-badge' }, t('categoryExtra')) : null,
       );
       btn.onclick = () => setSubject(isSelected ? null : s.id);
       const del = h(
@@ -177,11 +259,23 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
         if (!(await confirmDialog(t('deleteSubjectConfirm', { name: s.name }), t('delete'), true))) return;
         deleteSubject(s.id);
       };
-      return h('div', { class: 'subject-pill', role: 'presentation', 'data-selected': String(isSelected) }, btn, del);
+      return h(
+        'div',
+        { class: 'subject-pill', role: 'presentation', 'data-selected': String(isSelected), 'data-category': isExtra ? 'extra' : 'study' },
+        btn,
+        del,
+      );
     });
     const addBtn = h('button', { type: 'button', class: 'subject-chip add', title: t('addSubject') }, '+ ', active.length ? '' : t('addSubjectFirst'));
-    addBtn.onclick = quickAddSubject;
+    addBtn.onclick = () => void openAddSubjectDialog();
     $('subject-bar').replaceChildren(...pills, addBtn);
+
+    const activeSubject = active.find((s) => s.id === selected);
+    const showBook = activeSubject?.category === 'extra';
+    bookWrap.hidden = !showBook;
+    if (showBook && document.activeElement !== bookInput) {
+      bookInput.value = timerOf(d).bookTitle ?? '';
+    }
   }
 
   /** Mirrors the active study technique as a compact shortcut link to #study. */
@@ -227,9 +321,17 @@ const modes = ['stopwatch', 'pomodoro', 'countdown'];
     render();
     subscribe(render);
 
+    bookInput.addEventListener('input', () => setBookTitle(bookInput.value));
+
     onPhaseEnd((e) => {
       if (e.phase === 'focus' && e.sessionId) {
-        void openRecallPrompt({ sessionId: e.sessionId, subjectId: e.subjectId ?? null, preQuestion: e.preQuestion });
+        void openRecallPrompt({
+          sessionId: e.sessionId,
+          subjectId: e.subjectId ?? null,
+          preQuestion: e.preQuestion,
+          bookTitle: e.bookTitle,
+          isExtra: e.isExtra,
+        });
       }
     });
 
