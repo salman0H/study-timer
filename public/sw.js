@@ -1,8 +1,12 @@
-const CACHE = 'study-timer-v1';
+const CACHE = 'study-timer-v2';
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './favicon.svg', './manifest.webmanifest'])));
+  e.waitUntil(
+    caches.open(CACHE).then((c) =>
+      c.addAll(['./', './favicon.svg', './apple-touch-icon.png', './icon-192.png', './icon-512.png', './manifest.webmanifest']),
+    ),
+  );
 });
 
 self.addEventListener('activate', (e) => {

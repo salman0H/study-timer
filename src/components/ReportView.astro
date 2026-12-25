@@ -16,20 +16,45 @@
 
   <div class="stats" id="stats"></div>
 
-  <div class="card">
-    <div class="chart" id="chart"></div>
+  <div class="charts-grid">
+    <div class="card chart-card">
+      <div class="card-head chart-card-head">
+        <h3 data-i18n="weeklyChartTitle"></h3>
+        <div class="chart-legend" id="chart-legend">
+          <span><i class="legend-swatch study" aria-hidden="true"></i><span data-i18n="chartLegendStudy"></span></span>
+          <span><i class="legend-swatch extra" aria-hidden="true"></i><span data-i18n="chartLegendExtra"></span></span>
+        </div>
+      </div>
+      <div class="chart" id="chart"></div>
+    </div>
+
+    <div class="card chart-card">
+      <div class="card-head">
+        <h3 data-i18n="distributionTitle"></h3>
+      </div>
+      <div class="donut-wrap" id="donut-chart"></div>
+    </div>
   </div>
 
   <div class="card table-wrap">
     <table class="report-table" id="report-table" dir="ltr"></table>
   </div>
+
+  <div class="mobile-report-cards" id="mobile-report-cards"></div>
+
+  <div class="card" id="extra-logs-card" hidden>
+    <div class="card-head">
+      <h3 data-i18n="extraLogsTitle"></h3>
+    </div>
+    <ul class="recall-list" id="extra-logs-list"></ul>
+  </div>
 </section>
 
 <script>
   import { ready, getData, subscribe } from '../lib/store';
-  import { toCSV, weekReport } from '../lib/report';
+  import { toCSV, weekReport, type WeekReport } from '../lib/report';
   import { addDays, formatJ, toJ } from '../lib/jalali';
-  import { dur, getLang, jfmt, num, t } from '../lib/i18n';
+  import { dur, getLang, jfmt, num, t, time } from '../lib/i18n';
   import { download, h } from '../lib/ui';
 
   const $ = (id: string) => document.getElementById(id)!;
@@ -43,28 +68,214 @@
     return el;
   };
 
-  function chart(days: Date[], totals: number[], goal: number) {
-    const W = 700, H = 220, pad = 28, bw = 46;
-    const max = Math.max(goal, ...totals, 3_600_000);
-    const step = (W - pad * 2) / 7;
-    const y = (ms: number) => H - pad - (ms / max) * (H - pad * 2);
+  /** Mini 7-day area sparkline embedded inside KPI stat cards. */
+  function sparkline(values: number[], tone: 'study' | 'extra' | 'warn') {
+    const W = 120, H = 32, pad = 3;
+    const max = Math.max(...values, 1);
+    const step = (W - pad * 2) / Math.max(1, values.length - 1);
+    const pts = values.map((v, i) => [pad + i * step, H - pad - (v / max) * (H - pad * 2)] as const);
+    const lineD = pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+    const areaD = `${lineD} L${pts[pts.length - 1][0].toFixed(1)},${H - pad} L${pts[0][0].toFixed(1)},${H - pad} Z`;
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: `sparkline ${tone}`, 'aria-hidden': 'true' });
+    root.append(svg('path', { d: areaD, class: 'spark-area' }), svg('path', { d: lineD, class: 'spark-line' }));
+    return root;
+  }
+
+  /** Mini radial percentage gauge embedded inside ratio KPI cards. */
+  function miniGauge(percent: number | null, tone: 'ok' | 'study') {
+    const r = 16, c = 2 * Math.PI * r;
+    const clamped = percent == null ? 0 : Math.max(0, Math.min(100, percent));
+    const root = svg('svg', { viewBox: '0 0 42 42', class: `mini-gauge ${tone}`, 'aria-hidden': 'true' });
+    root.append(
+      svg('circle', { cx: 21, cy: 21, r, class: 'gauge-track' }),
+      svg('circle', {
+        cx: 21,
+        cy: 21,
+        r,
+        class: 'gauge-fill',
+        'stroke-dasharray': c.toFixed(2),
+        'stroke-dashoffset': (c * (1 - clamped / 100)).toFixed(2),
+      }),
+    );
+    return root;
+  }
+
+  /** Weekly stacked bar chart with Y-axis gridlines, ticks, goal line, and Study + Extracurricular segments. */
+  function chart(days: Date[], studyTotals: number[], extraTotals: number[], goal: number) {
+    const W = 700, H = 250, padTop = 30, padBottom = 34, padLeft = 56, padRight = 18, bw = 42;
+    const combined = days.map((_, i) => studyTotals[i] + extraTotals[i]);
+    const maxData = Math.max(...combined, 600_000);
+    // Keep bars tall and legible even when dailyGoalMin is much larger than current week's logged time.
+    const showGoal = goal <= maxData * 2.2;
+    const max = Math.max(showGoal ? goal : 0, maxData * 1.15);
+    const plotH = H - padTop - padBottom;
+    const baseY = H - padBottom;
+    const plotW = W - padLeft - padRight;
+    const step = plotW / 7;
+    const y = (ms: number) => baseY - (ms / max) * plotH;
+
     const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', class: 'bars' });
-    root.append(svg('line', { x1: pad, x2: W - pad, y1: y(goal), y2: y(goal), class: 'goal-line' }));
+
+    // Horizontal Y-axis gridlines & labels
+    [0.5, 1].forEach((ratio) => {
+      const gy = baseY - ratio * plotH;
+      root.append(svg('line', { x1: padLeft, x2: W - padRight, y1: gy, y2: gy, class: 'grid-line' }));
+      const tick = svg('text', { x: padLeft - 8, y: gy + 4, class: 'y-tick' });
+      tick.textContent = dur(max * ratio);
+      root.append(tick);
+    });
+
+    root.append(svg('line', { x1: padLeft, x2: W - padRight, y1: baseY, y2: baseY, class: 'axis-line' }));
+    if (showGoal) {
+      root.append(svg('line', { x1: padLeft, x2: W - padRight, y1: y(goal), y2: y(goal), class: 'goal-line' }));
+    }
+
     const today = new Date().toDateString();
     // Always order weekdays Saturday → Friday from left to right in both locales.
     days.forEach((d, i) => {
-      const x = pad + i * step + (step - bw) / 2;
-      const bar = svg('rect', { x, y: y(totals[i]), width: bw, height: Math.max(0, H - pad - y(totals[i])), rx: 4, class: d.toDateString() === today ? 'bar today' : 'bar' });
-      const title = svg('title', {});
-      title.textContent = `${dayLabel(d)} · ${dur(totals[i])}`;
-      bar.append(title);
-      const label = svg('text', { x: x + bw / 2, y: H - 8, class: 'axis' });
+      const x = padLeft + i * step + (step - bw) / 2;
+      const sMs = studyTotals[i];
+      const eMs = extraTotals[i];
+      const totalMs = sMs + eMs;
+      const isToday = d.toDateString() === today;
+
+      const tipParts = [dayLabel(d)];
+      if (sMs > 0) tipParts.push(`${t('chartLegendStudy')}: ${dur(sMs)}`);
+      if (eMs > 0) tipParts.push(`${t('chartLegendExtra')}: ${dur(eMs)}`);
+      if (!totalMs) tipParts.push(dur(0));
+      const tipText = tipParts.join(' · ');
+
+      const studyH = sMs > 0 ? Math.max(4, (sMs / max) * plotH) : 0;
+      const extraH = eMs > 0 ? Math.max(4, (eMs / max) * plotH) : 0;
+      const studyY = baseY - studyH;
+      const extraY = studyY - extraH;
+      const topY = totalMs > 0 ? Math.min(studyH ? studyY : baseY, extraH ? extraY : baseY) : baseY;
+
+      if (studyH > 0) {
+        const sBar = svg('rect', {
+          x,
+          y: studyY,
+          width: bw,
+          height: studyH,
+          rx: extraH > 0 ? 2 : 6,
+          class: isToday ? 'chart-bar study today' : 'chart-bar study',
+        });
+        const title = svg('title', {});
+        title.textContent = tipText;
+        sBar.append(title);
+        root.append(sBar);
+      }
+
+      if (extraH > 0) {
+        const eBar = svg('rect', {
+          x,
+          y: extraY,
+          width: bw,
+          height: extraH,
+          rx: 6,
+          class: isToday ? 'chart-bar extra today' : 'chart-bar extra',
+        });
+        const title = svg('title', {});
+        title.textContent = tipText;
+        eBar.append(title);
+        root.append(eBar);
+      }
+
+      const label = svg('text', { x: x + bw / 2, y: H - 10, class: isToday ? 'axis today' : 'axis' });
       label.textContent = dayLabel(d);
-      const value = svg('text', { x: x + bw / 2, y: y(totals[i]) - 6, class: 'value' });
-      value.textContent = totals[i] ? dur(totals[i]) : '';
-      root.append(bar, label, value);
+      const value = svg('text', { x: x + bw / 2, y: Math.max(15, topY - 8), class: 'value' });
+      value.textContent = totalMs ? dur(totalMs) : '';
+      root.append(label, value);
     });
     return root;
+  }
+
+  /** Subject/activity proportion donut chart with centered total and color legend. */
+  function donutChart(r: WeekReport) {
+    if (!r.rows.length || r.total <= 0) {
+      return h('p', { class: 'empty muted' }, t('noData'));
+    }
+    const pct = getLang() === 'fa' ? '٪' : '%';
+    const size = 164, rad = 60, circ = 2 * Math.PI * rad;
+    const root = svg('svg', { viewBox: `0 0 ${size} ${size}`, class: 'donut-svg', role: 'img' });
+    root.append(svg('circle', { cx: size / 2, cy: size / 2, r: rad, class: 'donut-track' }));
+
+    let acc = 0;
+    r.rows.forEach((row) => {
+      const frac = row.total / r.total;
+      const len = frac * circ;
+      const seg = svg('circle', {
+        cx: size / 2,
+        cy: size / 2,
+        r: rad,
+        class: 'donut-seg',
+        stroke: row.subject.category === 'extra' ? 'var(--extra)' : row.subject.color,
+        'stroke-dasharray': `${len.toFixed(2)} ${(circ - len).toFixed(2)}`,
+        'stroke-dashoffset': (-acc * circ).toFixed(2),
+      });
+      const title = svg('title', {});
+      title.textContent = `${row.subject.name} · ${dur(row.total)} (${Math.round(frac * 100)}%)`;
+      seg.append(title);
+      root.append(seg);
+      acc += frac;
+    });
+
+    const centerTotal = svg('text', { x: size / 2, y: size / 2 + 5, class: 'donut-total' });
+    centerTotal.textContent = dur(r.total);
+    root.append(centerTotal);
+
+    const legend = h(
+      'ul',
+      { class: 'donut-legend' },
+      ...r.rows.slice(0, 6).map((row) => {
+        const share = Math.round((row.total / r.total) * 100);
+        const swatchColor = row.subject.category === 'extra' ? 'var(--extra)' : row.subject.color;
+        return h(
+          'li',
+          {},
+          h('span', { class: 'dot', style: `background:${swatchColor}` }),
+          h('span', { class: 'grow donut-name' }, row.subject.name),
+          h('span', { class: 'mono muted' }, `${num(share)}${pct}`),
+          h('span', { class: 'mono strong' }, dur(row.total)),
+        );
+      }),
+    );
+
+    return h('div', { class: 'donut-body' }, root, legend);
+  }
+
+  /** Renders zero-scroll mobile cards for the weekly subject breakdown. */
+  function renderMobileCards(r: WeekReport) {
+    const container = $('mobile-report-cards');
+    if (!r.rows.length) {
+      container.replaceChildren(h('div', { class: 'card empty muted' }, t('noData')));
+      return;
+    }
+    container.replaceChildren(
+      ...r.rows.map((row) => {
+        const dayChips = r.days.map((day, idx) =>
+          h(
+            'div',
+            { class: row.perDay[idx] ? 'm-day active' : 'm-day' },
+            h('span', { class: 'm-day-name' }, dayLabel(day)),
+            h('span', { class: 'm-day-val mono' }, row.perDay[idx] ? dur(row.perDay[idx]) : '·'),
+          ),
+        );
+        return h(
+          'div',
+          { class: 'card mobile-row-card' },
+          h(
+            'div',
+            { class: 'mobile-row-head' },
+            h('span', { class: 'dot', style: `background:${row.subject.color}` }),
+            h('strong', { class: 'grow' }, row.subject.name),
+            row.subject.category === 'extra' ? h('span', { class: 'pill extra-pill' }, t('categoryExtra')) : null,
+            h('span', { class: 'mono strong' }, dur(row.total)),
+          ),
+          h('div', { class: 'mobile-days-grid' }, ...dayChips),
+        );
+      }),
+    );
   }
 
   function render() {
@@ -78,18 +289,47 @@
     const pct = getLang() === 'fa' ? '٪' : '%';
     const reviewed = r.plans.done + r.plans.partial + r.plans.missed;
     const rate = reviewed ? Math.round(((r.plans.done + r.plans.partial * 0.5) / reviewed) * 100) : null;
-    const stat = (label: string, value: string, sub = '') =>
-      h('div', { class: 'card stat' }, h('span', { class: 'muted sm' }, label), h('strong', {}, value), sub ? h('span', { class: 'muted sm' }, sub) : null);
+    const stat = (label: string, value: string, sub = '', viz?: Node) =>
+      h(
+        'div',
+        { class: 'card stat' },
+        h(
+          'div',
+          { class: 'stat-top' },
+          h(
+            'div',
+            { class: 'stat-text' },
+            h('span', { class: 'muted sm' }, label),
+            h('strong', { class: 'mono' }, value),
+            sub ? h('span', { class: 'muted stat-sub' }, sub) : null,
+          ),
+          viz ? h('div', { class: 'stat-viz' }, viz) : null,
+        ),
+      );
+
     $('stats').replaceChildren(
-      stat(t('total'), dur(r.total)),
-      stat(t('dailyAvg'), dur(r.avg)),
+      stat(t('studyTotal'), dur(r.studyTotal), '', sparkline(r.studyDayTotals, 'study')),
+      stat(t('extraTotal'), dur(r.extraTotal), '', sparkline(r.extraDayTotals, 'extra')),
+      stat(
+        t('pauseTotal'),
+        r.pauses.count ? dur(r.pauses.totalMs) : '—',
+        r.pauses.count ? t('pauseSub', { n: num(r.pauses.count), avg: dur(r.pauses.avgMs) }) : t('noPauses'),
+        sparkline(r.pauses.perDay, 'warn'),
+      ),
+      stat(t('dailyAvg'), dur(r.avg), '', sparkline(r.dayTotals, 'study')),
       stat(t('bestDay'), r.best ? dur(r.best.ms) : '—', r.best ? jfmt(r.best.day, { weekday: 'long' }) : ''),
-      stat(t('planRate'), rate == null ? '—' : `${num(rate)}${pct}`, `${num(r.plans.done)} / ${num(r.plans.total)}`),
-      stat(t('activeStudy'), r.activeShare == null ? '—' : `${num(r.activeShare)}${pct}`, r.taggedMs ? t('taggedBasis', { t: dur(r.taggedMs) }) : ''),
+      stat(t('planRate'), rate == null ? '—' : `${num(rate)}${pct}`, `${num(r.plans.done)} / ${num(r.plans.total)}`, miniGauge(rate, 'ok')),
+      stat(
+        t('activeStudy'),
+        r.activeShare == null ? '—' : `${num(r.activeShare)}${pct}`,
+        r.taggedMs ? t('taggedBasis', { t: dur(r.taggedMs) }) : '',
+        miniGauge(r.activeShare, 'study'),
+      ),
       stat(t('streak'), t('days', { n: num(r.streak) })),
     );
 
-    $('chart').replaceChildren(chart(r.days, r.dayTotals, d.settings.dailyGoalMin * 60_000));
+    $('chart').replaceChildren(chart(r.days, r.studyDayTotals, r.extraDayTotals, d.settings.dailyGoalMin * 60_000));
+    $('donut-chart').replaceChildren(donutChart(r));
 
     const cell = (ms: number) => h('td', { class: ms ? 'mono' : 'mono muted' }, ms ? dur(ms) : '·');
     $('report-table').replaceChildren(
@@ -112,7 +352,13 @@
               h(
                 'tr',
                 {},
-                h('th', {}, h('span', { class: 'dot', style: `background:${row.subject.color}` }), h('span', { dir: 'auto' }, row.subject.name)),
+                h(
+                  'th',
+                  {},
+                  h('span', { class: 'dot', style: `background:${row.subject.color}` }),
+                  h('span', { dir: 'auto' }, row.subject.name),
+                  row.subject.category === 'extra' ? h('span', { class: 'pill extra-pill' }, t('categoryExtra')) : null,
+                ),
                 ...row.perDay.map(cell),
                 h('td', { class: 'mono strong' }, dur(row.total)),
               ),
@@ -121,6 +367,36 @@
       ),
       h('tfoot', {}, h('tr', {}, h('th', {}, h('span', { dir: 'auto' }, t('total'))), ...r.dayTotals.map(cell), h('td', { class: 'mono strong' }, dur(r.total)))),
     );
+
+    renderMobileCards(r);
+
+    const logsCard = $('extra-logs-card');
+    logsCard.hidden = r.extraLogs.length === 0;
+    if (r.extraLogs.length) {
+      $('extra-logs-list').replaceChildren(
+        ...r.extraLogs.map(({ session, subject }) => {
+          const when = `${jfmt(session.end, { day: 'numeric', month: 'short' })} · ${time(session.end)} · ${dur(session.end - session.start)}`;
+          const pills = [
+            session.bookTitle ? h('span', { class: 'pill extra-pill' }, session.bookTitle) : null,
+            session.pagesRead != null ? h('span', { class: 'pill' }, t('pagesShort', { n: num(session.pagesRead) })) : null,
+          ].filter((node): node is HTMLElement => node !== null);
+
+          return h(
+            'li',
+            { class: 'recall-entry' },
+            h(
+              'div',
+              { class: 'recall-entry-head' },
+              h('span', { class: 'dot', style: `background:${subject.color}` }),
+              h('strong', { class: 'grow' }, subject.name),
+              h('span', { class: 'entry-meta mono' }, when),
+            ),
+            pills.length ? h('div', { class: 'plan-meta' }, ...pills) : null,
+            session.goldenQuote ? h('p', { class: 'quote-box' }, session.goldenQuote) : null,
+          );
+        }),
+      );
+    }
 
     $('export-csv').onclick = () =>
       download(`study-report-${formatJ(toJ(r.start), '-')}.csv`, toCSV(r, r.days.map((x) => `${dayLabel(x)} ${formatJ(toJ(x))}`), t('total'), t('subject')), 'text/csv;charset=utf-8');
