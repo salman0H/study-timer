@@ -20,8 +20,18 @@ function route() {
   document.body.dataset.view = id;
   document.querySelectorAll<HTMLElement>('[data-view]').forEach((v) => {
     const show = v.dataset.view === id;
-    if (show && v.hidden && !reduced) gsap.fromTo(v, { opacity: 0, y: 6 }, { opacity: 1, y: 0, duration: 0.25, ease: 'power2.out' });
+    const wasHidden = v.hidden;
     v.hidden = !show;
+    if (show && wasHidden && !reduced) {
+      if (id === 'account') {
+        const panel = v.querySelector<HTMLElement>('.auth-panel');
+        const visual = v.querySelector<HTMLElement>('.auth-visual');
+        if (visual) gsap.fromTo(visual, { opacity: 0 }, { opacity: 1, duration: 0.35, ease: 'power2.out' });
+        if (panel) gsap.fromTo(panel, { y: 64, opacity: 0 }, { y: 0, opacity: 1, duration: 0.48, ease: 'power3.out', clearProps: 'transform' });
+      } else {
+        gsap.fromTo(v, { opacity: 0, y: 6 }, { opacity: 1, y: 0, duration: 0.25, ease: 'power2.out' });
+      }
+    }
   });
   document.querySelectorAll<HTMLElement>('[data-tab]').forEach((a) => a.setAttribute('aria-current', String(a.dataset.tab === id)));
 }
