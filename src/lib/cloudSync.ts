@@ -13,8 +13,17 @@ import {
   restUpsert,
   SupabaseError,
 } from './supabase';
+import {
+  connectRealtime,
+  disconnectRealtime,
+  onRealtimeStatus,
+  onRemoteTimer,
+  realtimeStatus,
+  type RealtimeStatus,
+} from './realtime';
 
 export type CloudStatus = 'unconfigured' | 'signed-out' | 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+export type { RealtimeStatus };
 
 interface SyncMeta {
   userId: string;
@@ -520,12 +529,69 @@ export async function syncNow(): Promise<boolean> {
   return inFlight;
 }
 
-function schedulePush() {
+let timerPushHandle: ReturnType<typeof setTimeout> | undefined;
+let lastTimerSig = '';
+
+function timerSignature(t: TimerState | null): string {
+  if (!t) return 'null';
+  // Ignore per-second heartbeat ticks so we only push meaningful timer transitions.
+  return JSON.stringify({
+    mode: t.mode,
+    status: t.status,
+    phase: t.phase,
+    segStart: t.segStart,
+    elapsed: t.elapsed,
+    target: t.target,
+    cycle: t.cycle,
+    subjectId: t.subjectId,
+    pausedAt: t.pausedAt ?? null,
+    technique: t.technique ?? null,
+    planId: t.planId ?? null,
+    bookTitle: t.bookTitle ?? null,
+  });
+}
+
+async function pushActiveTimerOnly() {
+  if (applyingRemote || !isSupabaseConfigured()) return;
+  const session = getAuthSession();
+  if (!session || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+  const now = Date.now();
+  try {
+    await restUpsert(
+      'active_timers',
+      [
+        {
+          user_id: session.user.id,
+          state: getData().timer,
+          device_id: getDeviceId(),
+          updated_at_ms: now,
+          updated_at: new Date(now).toISOString(),
+        },
+      ],
+      'user_id',
+    );
+  } catch {
+    // Full sync will retry when online.
+  }
+}
+
+function schedulePush(d: AppData) {
   if (applyingRemote) return;
   if (!isSupabaseConfigured() || !getAuthSession()) return;
+
+  const sig = timerSignature(d.timer);
+  if (sig !== lastTimerSig) {
+    lastTimerSig = sig;
+    clearTimeout(timerPushHandle);
+    timerPushHandle = setTimeout(() => void pushActiveTimerOnly(), 260);
+  }
+
   clearTimeout(pushTimer);
   pushTimer = setTimeout(() => void syncNow(), 1800);
 }
+
+export const liveSyncStatus = (): RealtimeStatus => realtimeStatus();
+export const currentDeviceId = (): string => getDeviceId();
 
 let initialized = false;
 
@@ -533,40 +599,78 @@ export function initCloudSync() {
   if (initialized) return;
   initialized = true;
 
+  lastTimerSig = timerSignature(getData().timer);
+
   const refreshState = () => {
     if (!isSupabaseConfigured()) {
+      disconnectRealtime();
       setStatus('unconfigured');
       return;
     }
     const session = getAuthSession();
     if (!session) {
+      disconnectRealtime();
       setStatus('signed-out');
       return;
     }
     const meta = loadMeta(session.user.id);
     lastSync = meta?.lastSyncAt ?? 0;
     setStatus(navigator.onLine ? 'idle' : 'offline');
-    if (navigator.onLine) void syncNow();
+    if (navigator.onLine) {
+      void syncNow();
+      void connectRealtime();
+    }
   };
 
-  onPersist(() => schedulePush());
+  onPersist((d) => schedulePush(d));
+
+  onRealtimeStatus(() => emit());
+
+  onRemoteTimer((ev) => {
+    if (ev.deviceId && ev.deviceId === getDeviceId()) return;
+    const local = getData();
+    const nextSig = timerSignature(ev.state);
+    if (nextSig === lastTimerSig) return;
+    lastTimerSig = nextSig;
+    applyingRemote = true;
+    try {
+      replaceData({
+        ...local,
+        timer: ev.state,
+        updatedAt: Math.max(local.updatedAt, ev.updatedAtMs || Date.now()),
+      });
+    } finally {
+      applyingRemote = false;
+    }
+    lastSync = Date.now();
+    emit();
+  });
 
   onAuthChange((session) => {
     if (!session) {
       clearTimeout(pushTimer);
+      clearTimeout(timerPushHandle);
+      disconnectRealtime();
       clearSyncMeta();
       setStatus(isSupabaseConfigured() ? 'signed-out' : 'unconfigured');
     } else {
       void syncNow();
+      void connectRealtime();
     }
   });
 
   window.addEventListener('online', () => {
-    if (isSupabaseConfigured() && getAuthSession()) void syncNow();
+    if (isSupabaseConfigured() && getAuthSession()) {
+      void syncNow();
+      void connectRealtime();
+    }
   });
 
   window.addEventListener('offline', () => {
-    if (isSupabaseConfigured() && getAuthSession()) setStatus('offline');
+    if (isSupabaseConfigured() && getAuthSession()) {
+      disconnectRealtime();
+      setStatus('offline');
+    }
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -574,6 +678,7 @@ export function initCloudSync() {
       hiddenAt = Date.now();
     } else if (hiddenAt && Date.now() - hiddenAt > 20_000 && isSupabaseConfigured() && getAuthSession()) {
       void syncNow();
+      void connectRealtime();
     }
   });
 

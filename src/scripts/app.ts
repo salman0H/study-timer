@@ -11,7 +11,7 @@ import { reviewOverdue } from '../lib/review';
 import { overdue } from '../lib/planner';
 import { initCloudSync } from '../lib/cloudSync';
 
-const TABS = ['timer', 'study', 'plan', 'report', 'settings'];
+const TABS = ['timer', 'study', 'plan', 'report', 'settings', 'account'];
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function route() {
