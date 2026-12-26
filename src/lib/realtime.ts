@@ -1,6 +1,7 @@
 /**
  * Lightweight Supabase Realtime client (Phoenix Channels WebSocket protocol)
- * for Phase 2 live cross-device active timer synchronization.
+ * for Phase 2 & Phase 3 live cross-device synchronization across active_timers
+ * and core study tables (subjects, study_sessions, pause_gaps, study_plans, user_settings).
  * Zero external dependencies; authenticates via the user's JWT so RLS applies.
  */
 import { ensureFreshSession, getSupabaseConfig, type AuthSession } from './supabase';
@@ -15,7 +16,10 @@ export interface RemoteTimerEvent {
 }
 
 type TimerHandler = (ev: RemoteTimerEvent) => void;
+type DataChangeHandler = (table: string) => void;
 type StatusHandler = (st: RealtimeStatus) => void;
+
+const SYNC_TABLES = ['subjects', 'study_sessions', 'pause_gaps', 'study_plans', 'user_settings'] as const;
 
 let socket: WebSocket | null = null;
 let status: RealtimeStatus = 'disconnected';
@@ -28,6 +32,7 @@ let activeTopic = '';
 let manuallyStopped = false;
 
 const timerHandlers = new Set<TimerHandler>();
+const dataHandlers = new Set<DataChangeHandler>();
 const statusHandlers = new Set<StatusHandler>();
 
 const nextRef = () => String(refCounter++);
@@ -48,6 +53,11 @@ export function onRealtimeStatus(fn: StatusHandler) {
 export function onRemoteTimer(fn: TimerHandler) {
   timerHandlers.add(fn);
   return () => timerHandlers.delete(fn);
+}
+
+export function onRemoteDataChange(fn: DataChangeHandler) {
+  dataHandlers.add(fn);
+  return () => dataHandlers.delete(fn);
 }
 
 function sendFrame(topic: string, event: string, payload: Record<string, unknown>, ref = nextRef()) {
@@ -118,12 +128,17 @@ function handleMessage(raw: string) {
 
   if (event === 'postgres_changes') {
     const data = (payload.data ?? payload) as Record<string, unknown>;
-    const record = (data.record ?? data.new) as Record<string, unknown> | undefined;
-    if (!record) return;
-    const state = (record.state ?? null) as TimerState | null;
-    const deviceId = typeof record.device_id === 'string' ? record.device_id : null;
-    const updatedAtMs = Number(record.updated_at_ms ?? Date.now());
-    timerHandlers.forEach((fn) => fn({ state, deviceId, updatedAtMs }));
+    const table = String(data.table ?? '');
+    if (table === 'active_timers' || !table) {
+      const record = (data.record ?? data.new) as Record<string, unknown> | undefined;
+      if (!record) return;
+      const state = (record.state ?? null) as TimerState | null;
+      const deviceId = typeof record.device_id === 'string' ? record.device_id : null;
+      const updatedAtMs = Number(record.updated_at_ms ?? Date.now());
+      timerHandlers.forEach((fn) => fn({ state, deviceId, updatedAtMs }));
+    } else {
+      dataHandlers.forEach((fn) => fn(table));
+    }
   }
 }
 
@@ -166,7 +181,7 @@ export async function connectRealtime(): Promise<void> {
 
   manuallyStopped = false;
   activeUserId = session.user.id;
-  activeTopic = `realtime:public:active_timers:${session.user.id}`;
+  activeTopic = `realtime:public:user_sync:${session.user.id}`;
   setStatus('connecting');
 
   const ws = new WebSocket(buildWsUrl(cfg.url, cfg.anonKey));
@@ -174,17 +189,14 @@ export async function connectRealtime(): Promise<void> {
 
   ws.addEventListener('open', () => {
     if (socket !== ws) return;
+    const filter = `user_id=eq.${session.user.id}`;
     sendFrame(activeTopic, 'phx_join', {
       config: {
         broadcast: { self: false },
         presence: { key: '' },
         postgres_changes: [
-          {
-            event: '*',
-            schema: 'public',
-            table: 'active_timers',
-            filter: `user_id=eq.${session.user.id}`,
-          },
+          { event: '*', schema: 'public', table: 'active_timers', filter },
+          ...SYNC_TABLES.map((table) => ({ event: '*', schema: 'public', table, filter })),
         ],
       },
       access_token: session.accessToken,

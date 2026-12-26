@@ -9,7 +9,8 @@ import { chime, notify } from '../lib/sound';
 import { ask, confirmDialog, toast } from '../lib/ui';
 import { reviewOverdue } from '../lib/review';
 import { overdue } from '../lib/planner';
-import { initCloudSync } from '../lib/cloudSync';
+import { initCloudSync, onRemoteSyncNotice } from '../lib/cloudSync';
+import { handleAuthRedirectCallback } from '../lib/supabase';
 
 const TABS = ['timer', 'study', 'plan', 'report', 'settings', 'account'];
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -81,7 +82,7 @@ function heartbeat() {
   if (gap) void handleGap(gap);
 }
 
-ready.then(() => {
+ready.then(async () => {
   let lang = '';
   let theme = '';
   subscribe(
@@ -93,8 +94,25 @@ ready.then(() => {
     { early: true },
   );
   refresh();
+
+  const authCallback = await handleAuthRedirectCallback();
   route();
   initCloudSync();
+
+  if (authCallback === 'recovery') {
+    toast(t('authRecoveryReady'));
+  } else if (authCallback === 'confirmed') {
+    toast(t('authEmailConfirmed'));
+  }
+
+  let lastRemoteToast = 0;
+  onRemoteSyncNotice((kind) => {
+    const now = Date.now();
+    if (now - lastRemoteToast < 3500) return;
+    lastRemoteToast = now;
+    toast(t(kind === 'timer' ? 'remoteTimerSynced' : 'remoteDataSynced'));
+  });
+
   addEventListener('hashchange', route);
   addEventListener('keydown', shortcuts);
   addEventListener('keyup', (e) => e.code === 'Space' && !typing(e) && !dialogOpen() && e.preventDefault());

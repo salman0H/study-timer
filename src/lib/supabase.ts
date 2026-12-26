@@ -26,6 +26,12 @@ export interface AuthSession {
   user: AuthUser;
 }
 
+export interface UserProfile {
+  id: string;
+  email: string | null;
+  display_name: string | null;
+}
+
 export type AuthErrorCode =
   | 'not_configured'
   | 'offline'
@@ -50,6 +56,13 @@ export class SupabaseError extends Error {
 const authListeners = new Set<(session: AuthSession | null) => void>();
 let cachedSession: AuthSession | null | undefined;
 let refreshPromise: Promise<AuthSession | null> | null = null;
+let recoveryMode = false;
+
+export const isPasswordRecoveryMode = () => recoveryMode;
+export function clearPasswordRecoveryMode() {
+  recoveryMode = false;
+  emitAuth(getAuthSession());
+}
 
 function envConfig(): SupabaseConfig | null {
   const url = (import.meta.env.PUBLIC_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
@@ -93,6 +106,7 @@ export function saveLocalSupabaseConfig(url: string, anonKey: string) {
 
 export function clearLocalSupabaseConfig() {
   localStorage.removeItem(CFG_KEY);
+  recoveryMode = false;
   setStoredSession(null);
 }
 
@@ -153,17 +167,23 @@ function normalizeSessionPayload(payload: Record<string, unknown>): AuthSession 
   };
 }
 
-async function authFetch(path: string, body?: unknown, token?: string): Promise<Record<string, unknown>> {
+async function authFetch(
+  path: string,
+  body?: unknown,
+  token?: string,
+  method?: 'GET' | 'POST' | 'PUT',
+): Promise<Record<string, unknown>> {
   const cfg = getSupabaseConfig();
   if (!cfg) throw new SupabaseError('not_configured', 'Supabase is not configured');
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new SupabaseError('offline', 'Device is offline');
   }
 
+  const httpMethod = method ?? (body !== undefined ? 'POST' : 'GET');
   let res: Response;
   try {
     res = await fetch(`${cfg.url}${path}`, {
-      method: body !== undefined ? 'POST' : 'GET',
+      method: httpMethod,
       headers: {
         apikey: cfg.anonKey,
         'Content-Type': 'application/json',
@@ -203,12 +223,66 @@ export async function signIn(email: string, password: string): Promise<AuthSessi
   const payload = await authFetch('/auth/v1/token?grant_type=password', { email: email.trim(), password });
   const session = normalizeSessionPayload(payload);
   if (!session) throw new SupabaseError('unknown', 'Invalid session response');
+  recoveryMode = false;
   setStoredSession(session);
   return session;
 }
 
+export async function requestPasswordReset(email: string): Promise<void> {
+  const redirectTo = `${location.origin}${location.pathname}`;
+  await authFetch(`/auth/v1/recover?redirect_to=${encodeURIComponent(redirectTo)}`, {
+    email: email.trim(),
+  });
+}
+
+export async function updateUserPassword(newPassword: string): Promise<void> {
+  const session = await ensureFreshSession();
+  if (!session) throw new SupabaseError('invalid_credentials', 'Not signed in', 401);
+  await authFetch('/auth/v1/user', { password: newPassword }, session.accessToken, 'PUT');
+  recoveryMode = false;
+  emitAuth(getAuthSession());
+}
+
+/**
+ * Inspects URL hash on page load for Supabase auth redirect callbacks
+ * (e.g. password recovery or email confirmation links) and establishes the session.
+ */
+export async function handleAuthRedirectCallback(): Promise<'recovery' | 'confirmed' | null> {
+  if (typeof location === 'undefined') return null;
+  const rawHash = location.hash.replace(/^#/, '');
+  if (!rawHash.includes('access_token=')) return null;
+
+  const params = new URLSearchParams(rawHash);
+  const accessToken = params.get('access_token') ?? '';
+  const refreshToken = params.get('refresh_token') ?? '';
+  const expiresIn = Number(params.get('expires_in') ?? '3600');
+  const type = params.get('type') ?? '';
+  if (!accessToken || !refreshToken) return null;
+
+  try {
+    const userPayload = await authFetch('/auth/v1/user', undefined, accessToken, 'GET');
+    const id = typeof userPayload.id === 'string' ? userPayload.id : '';
+    const email = typeof userPayload.email === 'string' ? userPayload.email : '';
+    if (!id) return null;
+
+    if (type === 'recovery') recoveryMode = true;
+    setStoredSession({
+      accessToken,
+      refreshToken,
+      expiresAt: Date.now() + Math.max(60, expiresIn - 30) * 1000,
+      user: { id, email },
+    });
+
+    history.replaceState(null, '', `${location.pathname}${location.search}#account`);
+    return type === 'recovery' ? 'recovery' : 'confirmed';
+  } catch {
+    return null;
+  }
+}
+
 export async function signOut(): Promise<void> {
   const current = getAuthSession();
+  recoveryMode = false;
   setStoredSession(null);
   if (current) {
     try {
@@ -309,4 +383,29 @@ export async function restUpsert<T extends Record<string, unknown>>(
     const msg = await res.text().catch(() => '');
     throw new SupabaseError(res.status === 401 ? 'invalid_credentials' : 'unknown', msg || `HTTP ${res.status}`, res.status);
   }
+}
+
+export async function fetchProfile(): Promise<UserProfile | null> {
+  const session = getAuthSession();
+  if (!session) return null;
+  const rows = await restSelect<UserProfile>('profiles', `select=id,email,display_name&id=eq.${encodeURIComponent(session.user.id)}`);
+  return rows[0] ?? null;
+}
+
+export async function updateDisplayName(displayName: string): Promise<void> {
+  const session = await ensureFreshSession();
+  if (!session) throw new SupabaseError('invalid_credentials', 'Not signed in', 401);
+  const clean = displayName.trim().slice(0, 60);
+  await restUpsert(
+    'profiles',
+    [
+      {
+        id: session.user.id,
+        email: session.user.email,
+        display_name: clean || null,
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    'id',
+  );
 }

@@ -23,16 +23,43 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
 
     <!-- Form / Account dashboard panel -->
     <div class="auth-panel">
+      <!-- Password recovery view (after clicking email reset link) -->
+      <div id="account-recovery-wrap" class="auth-panel-inner" hidden>
+        <div class="auth-head">
+          <h2 data-i18n="authNewPassHeading"></h2>
+          <p class="muted sm" data-i18n="authRecoveryReady"></p>
+        </div>
+
+        <form id="account-recovery-form" class="auth-form" novalidate>
+          <label class="field">
+            <span data-i18n="authNewPassLabel"></span>
+            <input type="password" name="newPassword" dir="ltr" autocomplete="new-password" data-i18n-ph="authPasswordPh" />
+            <span class="field-error" data-err="password" hidden></span>
+          </label>
+          <span class="field-error" id="account-recovery-error" hidden></span>
+          <button class="btn primary auth-submit-btn" type="submit" id="account-recovery-submit" data-i18n="authUpdatePass"></button>
+        </form>
+      </div>
+
       <!-- Signed-in dashboard -->
       <div id="account-signed-in" class="auth-panel-inner" hidden>
         <div class="auth-head">
           <div class="auth-badges-row">
             <span class="sync-badge" id="account-sync-badge"></span>
             <span class="live-badge" id="account-live-badge"></span>
+            <span class="pill" id="account-sync-mode"></span>
           </div>
-          <h2 data-i18n="cloudAccount"></h2>
+          <h2 id="account-greeting" data-i18n="cloudAccount"></h2>
           <p class="muted sm" data-i18n="cloudDesc"></p>
         </div>
+
+        <form id="account-profile-form" class="profile-name-row" novalidate>
+          <label class="field grow">
+            <span data-i18n="profileNameLabel"></span>
+            <input type="text" name="displayName" maxlength="60" data-i18n-ph="profileNamePh" />
+          </label>
+          <button class="btn sm" type="submit" id="account-profile-save" data-i18n="save"></button>
+        </form>
 
         <div class="account-info-card">
           <div class="account-info-row">
@@ -41,19 +68,39 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
           </div>
           <div class="account-info-row">
             <span class="muted sm" data-i18n="deviceLabel"></span>
-            <code class="device-code" id="account-device-id" dir="ltr"></code>
+            <span class="device-meta">
+              <strong class="sm" id="account-device-name" dir="ltr"></strong>
+              <code class="device-code" id="account-device-id" dir="ltr"></code>
+            </span>
+          </div>
+          <div class="sync-stats-grid">
+            <div class="sync-stat-box">
+              <strong class="mono" id="sync-stat-subjects">0</strong>
+              <span class="muted sm" data-i18n="syncCountSubjects"></span>
+            </div>
+            <div class="sync-stat-box">
+              <strong class="mono" id="sync-stat-sessions">0</strong>
+              <span class="muted sm" data-i18n="syncCountSessions"></span>
+            </div>
+            <div class="sync-stat-box">
+              <strong class="mono" id="sync-stat-plans">0</strong>
+              <span class="muted sm" data-i18n="syncCountPlans"></span>
+            </div>
           </div>
           <p class="muted sm" id="account-last-sync"></p>
           <p class="field-error" id="account-sync-error" hidden></p>
         </div>
 
         <div class="auth-actions-stack">
-          <button class="btn primary auth-submit-btn" type="button" id="account-sync-btn" data-i18n="syncNow"></button>
+          <div class="auth-actions-row">
+            <button class="btn primary auth-submit-btn" type="button" id="account-sync-btn" data-i18n="syncNow"></button>
+            <button class="btn auth-submit-btn" type="button" id="account-full-sync-btn" data-i18n="fullResync"></button>
+          </div>
           <button class="btn ghost auth-submit-btn" type="button" id="account-signout-btn" data-i18n="authSignOut"></button>
         </div>
       </div>
 
-      <!-- Sign-in / Sign-up view -->
+      <!-- Sign-in / Sign-up / Forgot-password view -->
       <div id="account-auth-wrap" class="auth-panel-inner" hidden>
         <div class="auth-head">
           <h2 id="auth-heading"></h2>
@@ -70,8 +117,11 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
             <span class="field-error" data-err="email" hidden></span>
           </label>
 
-          <label class="field">
-            <span data-i18n="authPassword"></span>
+          <label class="field" id="auth-password-field">
+            <span class="auth-field-row">
+              <span data-i18n="authPassword"></span>
+              <button type="button" class="link sm" id="auth-forgot-btn" data-i18n="authForgotLink"></button>
+            </span>
             <div class="pass-wrap">
               <input type="password" name="authPassword" dir="ltr" autocomplete="current-password" data-i18n-ph="authPasswordPh" />
               <button type="button" class="pass-eye" id="auth-pass-toggle" data-i18n-label="authShowPass">
@@ -115,28 +165,35 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
 </section>
 
 <script>
-  import { ready, subscribe } from '../lib/store';
-  import { t, time, type Key } from '../lib/i18n';
+  import { getData, ready, subscribe } from '../lib/store';
+  import { num, t, time, type Key } from '../lib/i18n';
   import { toast } from '../lib/ui';
-  import { validateAuthForm, validateSupabaseConfig } from '../lib/validation';
+  import { validateAuthForm, validateEmailOnly, validatePasswordOnly, validateSupabaseConfig } from '../lib/validation';
   import {
     clearLocalSupabaseConfig,
+    fetchProfile,
     getAuthSession,
     getSupabaseConfig,
     hasEnvSupabaseConfig,
+    isPasswordRecoveryMode,
     onAuthChange,
+    requestPasswordReset,
     saveLocalSupabaseConfig,
     signIn,
     signOut,
     signUp,
     SupabaseError,
+    updateDisplayName,
+    updateUserPassword,
     type AuthErrorCode,
   } from '../lib/supabase';
   import {
     cloudStatus,
     currentDeviceId,
+    friendlyDeviceName,
     lastSyncAt,
     lastSyncError,
+    lastSyncMode,
     liveSyncStatus,
     onCloudChange,
     syncNow,
@@ -147,9 +204,11 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
   const shell = view.querySelector<HTMLElement>('.auth-shell')!;
   const field = (name: string) => view.querySelector<HTMLInputElement>(`[name=${name}]`)!;
 
-  let authMode: 'signin' | 'signup' = 'signin';
+  let authMode: 'signin' | 'signup' | 'forgot' = 'signin';
   let authBusy = false;
   let showPass = false;
+  let loadedProfileFor = '';
+  let cachedDisplayName = '';
 
   /** Determines local daytime (06:00–18:59) vs nighttime (19:00–05:59) independently of app theme. */
   function isLocalNight(): boolean {
@@ -198,15 +257,31 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
     });
   }
 
+  async function ensureProfileLoaded(userId: string) {
+    if (loadedProfileFor === userId) return;
+    loadedProfileFor = userId;
+    try {
+      const profile = await fetchProfile();
+      cachedDisplayName = profile?.display_name ?? '';
+      const nameInput = field('displayName');
+      if (document.activeElement !== nameInput) nameInput.value = cachedDisplayName;
+      renderAccount();
+    } catch {
+      // Offline or transient failure — keep local view responsive.
+    }
+  }
+
   function renderAccount() {
     updateDayNightArtwork();
 
     const cfg = getSupabaseConfig();
     const fromEnv = hasEnvSupabaseConfig();
     const session = getAuthSession();
+    const recovering = isPasswordRecoveryMode();
     const st = cloudStatus();
     const live = liveSyncStatus();
 
+    const recoveryWrap = $('account-recovery-wrap');
     const signedInBox = $('account-signed-in');
     const authWrap = $('account-auth-wrap');
     const cfgDetails = $('account-config-details') as HTMLDetailsElement;
@@ -223,16 +298,40 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
     }
 
     if (!cfg) {
+      recoveryWrap.hidden = true;
       signedInBox.hidden = true;
       authWrap.hidden = true;
       return;
     }
 
+    if (session && recovering) {
+      recoveryWrap.hidden = false;
+      signedInBox.hidden = true;
+      authWrap.hidden = true;
+      return;
+    }
+
+    recoveryWrap.hidden = true;
+
     if (session) {
       signedInBox.hidden = false;
       authWrap.hidden = true;
+      void ensureProfileLoaded(session.user.id);
+
+      $('account-greeting').textContent = cachedDisplayName
+        ? t('profileGreeting', { name: cachedDisplayName })
+        : t('cloudAccount');
       $('account-email').textContent = session.user.email;
-      $('account-device-id').textContent = currentDeviceId();
+      $('account-device-name').textContent = friendlyDeviceName();
+      $('account-device-id').textContent = currentDeviceId().slice(0, 14);
+
+      const d = getData();
+      $('sync-stat-subjects').textContent = num(d.subjects.length);
+      $('sync-stat-sessions').textContent = num(d.sessions.length);
+      $('sync-stat-plans').textContent = num(d.plans.length);
+
+      const modeEl = $('account-sync-mode');
+      modeEl.textContent = t(lastSyncMode() === 'delta' ? 'syncModeDelta' : 'syncModeFull');
 
       const last = lastSyncAt();
       $('account-last-sync').textContent = last ? t('syncLastAt', { t: time(last) }) : '';
@@ -243,7 +342,9 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
       errEl.textContent = errMsg;
 
       const syncBtn = $('account-sync-btn') as HTMLButtonElement;
+      const fullBtn = $('account-full-sync-btn') as HTMLButtonElement;
       syncBtn.disabled = st === 'syncing';
+      fullBtn.disabled = st === 'syncing';
       syncBtn.textContent = st === 'syncing' ? t('syncStatusSyncing') : t('syncNow');
 
       const syncBadge = $('account-sync-badge');
@@ -266,16 +367,32 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
             ? t('liveSyncConnecting')
             : t('liveSyncOffline');
     } else {
+      loadedProfileFor = '';
+      cachedDisplayName = '';
       signedInBox.hidden = true;
       authWrap.hidden = false;
 
-      $('auth-heading').textContent = t(authMode === 'signin' ? 'authLoginHeading' : 'authCreateHeading');
-      $('auth-switch-prompt').textContent = t(authMode === 'signin' ? 'authNoAccount' : 'authHaveAccount');
-      $('auth-switch-btn').textContent = t(authMode === 'signin' ? 'authSignUp' : 'authSignIn');
+      const passField = $('auth-password-field');
+      const forgotBtn = $('auth-forgot-btn');
+
+      if (authMode === 'forgot') {
+        $('auth-heading').textContent = t('authForgotHeading');
+        $('auth-switch-prompt').textContent = t('authForgotDesc');
+        $('auth-switch-btn').textContent = t('authBackToSignIn');
+        passField.hidden = true;
+      } else {
+        $('auth-heading').textContent = t(authMode === 'signin' ? 'authLoginHeading' : 'authCreateHeading');
+        $('auth-switch-prompt').textContent = t(authMode === 'signin' ? 'authNoAccount' : 'authHaveAccount');
+        $('auth-switch-btn').textContent = t(authMode === 'signin' ? 'authSignUp' : 'authSignIn');
+        passField.hidden = false;
+        forgotBtn.hidden = authMode !== 'signin';
+      }
 
       const submitBtn = $('account-auth-submit') as HTMLButtonElement;
       submitBtn.disabled = authBusy;
-      submitBtn.textContent = authBusy ? t('authWorking') : t(authMode === 'signin' ? 'authSignIn' : 'authSignUp');
+      submitBtn.textContent = authBusy
+        ? t('authWorking')
+        : t(authMode === 'forgot' ? 'authSendReset' : authMode === 'signin' ? 'authSignIn' : 'authSignUp');
 
       const passInput = field('authPassword');
       passInput.type = showPass ? 'text' : 'password';
@@ -297,6 +414,14 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
     $('auth-switch-btn').addEventListener('click', () => {
       authMode = authMode === 'signin' ? 'signup' : 'signin';
       $('account-auth-error').hidden = true;
+      showFormErrors($('account-auth-form') as HTMLFormElement, {});
+      renderAccount();
+    });
+
+    $('auth-forgot-btn').addEventListener('click', () => {
+      authMode = 'forgot';
+      $('account-auth-error').hidden = true;
+      showFormErrors($('account-auth-form') as HTMLFormElement, {});
       renderAccount();
     });
 
@@ -311,6 +436,30 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
       const form = e.currentTarget as HTMLFormElement;
       const errBanner = $('account-auth-error');
       errBanner.hidden = true;
+
+      if (authMode === 'forgot') {
+        const parsed = validateEmailOnly(field('authEmail').value);
+        if (!parsed.ok) {
+          showFormErrors(form, parsed.errors);
+          return;
+        }
+        showFormErrors(form, {});
+        authBusy = true;
+        renderAccount();
+        try {
+          await requestPasswordReset(parsed.data.email);
+          toast(t('authResetSent'));
+          authMode = 'signin';
+        } catch (err) {
+          const code = err instanceof SupabaseError ? err.code : 'unknown';
+          errBanner.textContent = t(authErrorKey(code));
+          errBanner.hidden = false;
+        } finally {
+          authBusy = false;
+          renderAccount();
+        }
+        return;
+      }
 
       const parsed = validateAuthForm({
         email: field('authEmail').value,
@@ -349,8 +498,64 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
       }
     });
 
+    $('account-recovery-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (authBusy) return;
+      const form = e.currentTarget as HTMLFormElement;
+      const errBanner = $('account-recovery-error');
+      errBanner.hidden = true;
+
+      const parsed = validatePasswordOnly(field('newPassword').value);
+      if (!parsed.ok) {
+        showFormErrors(form, parsed.errors);
+        return;
+      }
+      showFormErrors(form, {});
+      authBusy = true;
+      const btn = $('account-recovery-submit') as HTMLButtonElement;
+      btn.disabled = true;
+      btn.textContent = t('authWorking');
+
+      try {
+        await updateUserPassword(parsed.data.password);
+        field('newPassword').value = '';
+        toast(t('authPassUpdated'));
+      } catch (err) {
+        const code = err instanceof SupabaseError ? err.code : 'unknown';
+        errBanner.textContent = t(authErrorKey(code));
+        errBanner.hidden = false;
+      } finally {
+        authBusy = false;
+        btn.disabled = false;
+        btn.textContent = t('authUpdatePass');
+        renderAccount();
+      }
+    });
+
+    $('account-profile-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = $('account-profile-save') as HTMLButtonElement;
+      saveBtn.disabled = true;
+      try {
+        const nextName = field('displayName').value.trim();
+        await updateDisplayName(nextName);
+        cachedDisplayName = nextName;
+        toast(t('profileSaved'));
+        renderAccount();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : t('errAuthGeneric'));
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
     $('account-sync-btn').addEventListener('click', async () => {
       const ok = await syncNow();
+      if (ok) toast(t('syncSuccess'));
+    });
+
+    $('account-full-sync-btn').addEventListener('click', async () => {
+      const ok = await syncNow({ full: true });
       if (ok) toast(t('syncSuccess'));
     });
 

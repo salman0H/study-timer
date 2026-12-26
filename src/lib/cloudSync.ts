@@ -1,7 +1,9 @@
 /**
- * Offline-first Cloud SyncAdapter for Supabase.
- * Keeps IndexedDB as the immediate source of truth, merges local guest data on
- * first sign-in without data loss, tracks soft deletes, and pushes updates in the background.
+ * Offline-first Cloud SyncAdapter for Supabase (Phases 1–3).
+ * - Phase 1: IndexedDB source of truth, guest-data merge, soft deletes, background sync.
+ * - Phase 2: Live active_timers WebSocket mirror across devices.
+ * - Phase 3: Incremental delta sync (updated_at_ms cursor), multi-table live Realtime sync,
+ *            echo-loop suppression, and friendly device identification.
  */
 import type { AppData, PauseGap, Plan, Session, Settings, Subject, TimerState } from './types';
 import { getData, onPersist, replaceData } from './store';
@@ -17,6 +19,7 @@ import {
   connectRealtime,
   disconnectRealtime,
   onRealtimeStatus,
+  onRemoteDataChange,
   onRemoteTimer,
   realtimeStatus,
   type RealtimeStatus,
@@ -28,6 +31,7 @@ export type { RealtimeStatus };
 interface SyncMeta {
   userId: string;
   lastSyncAt: number;
+  cursorMs?: number;
   deviceId: string;
   subjectIds: string[];
   sessionIds: string[];
@@ -118,12 +122,16 @@ const DEVICE_KEY = 'study-timer:device-id';
 
 let status: CloudStatus = 'unconfigured';
 let lastSync = 0;
+let lastMode: 'full' | 'delta' = 'full';
 let lastErr = '';
 let applyingRemote = false;
+let localDirty = true;
 let inFlight: Promise<boolean> | null = null;
 let pushTimer: ReturnType<typeof setTimeout> | undefined;
+let remotePullTimer: ReturnType<typeof setTimeout> | undefined;
 let hiddenAt = 0;
 const listeners = new Set<() => void>();
+const noticeListeners = new Set<(kind: 'timer' | 'data') => void>();
 
 function getDeviceId(): string {
   try {
@@ -135,6 +143,34 @@ function getDeviceId(): string {
   } catch {
     return 'dev_local';
   }
+}
+
+export function friendlyDeviceName(): string {
+  if (typeof navigator === 'undefined') return 'Browser';
+  const ua = navigator.userAgent;
+  const os = /iPhone/i.test(ua)
+    ? 'iPhone'
+    : /iPad/i.test(ua)
+      ? 'iPad'
+      : /Android/i.test(ua)
+        ? 'Android'
+        : /Macintosh|Mac OS/i.test(ua)
+          ? 'Mac'
+          : /Windows/i.test(ua)
+            ? 'Windows'
+            : /Linux/i.test(ua)
+              ? 'Linux'
+              : 'Device';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Firefox\//i.test(ua)
+      ? 'Firefox'
+      : /Chrome\//i.test(ua) || /CriOS/i.test(ua)
+        ? 'Chrome'
+        : /Safari\//i.test(ua)
+          ? 'Safari'
+          : 'Browser';
+  return `${os} · ${browser}`;
 }
 
 function loadMeta(userId: string): SyncMeta | null {
@@ -159,9 +195,12 @@ export function clearSyncMeta() {
     localStorage.removeItem(META_KEY);
   } catch {}
   lastSync = 0;
+  lastMode = 'full';
+  localDirty = true;
 }
 
 const emit = () => listeners.forEach((fn) => fn());
+const emitNotice = (kind: 'timer' | 'data') => noticeListeners.forEach((fn) => fn(kind));
 
 function setStatus(next: CloudStatus, errorMessage = '') {
   status = next;
@@ -171,10 +210,15 @@ function setStatus(next: CloudStatus, errorMessage = '') {
 
 export const cloudStatus = () => status;
 export const lastSyncAt = () => lastSync;
+export const lastSyncMode = () => lastMode;
 export const lastSyncError = () => lastErr;
 export const onCloudChange = (fn: () => void) => {
   listeners.add(fn);
   return () => listeners.delete(fn);
+};
+export const onRemoteSyncNotice = (fn: (kind: 'timer' | 'data') => void) => {
+  noticeListeners.add(fn);
+  return () => noticeListeners.delete(fn);
 };
 
 function toSubject(r: RemoteSubjectRow): Subject {
@@ -249,7 +293,6 @@ function mergeById<T extends { id: string }, R extends { id: string; deleted_at:
   const remoteMap = new Map(remoteRows.map((row) => [row.id, row]));
   const deletedLocally: string[] = [];
 
-  // Detect records that existed in the last sync but were removed locally.
   for (const prevId of prevSyncedIds) {
     if (!localMap.has(prevId)) deletedLocally.push(prevId);
   }
@@ -257,7 +300,6 @@ function mergeById<T extends { id: string }, R extends { id: string; deleted_at:
 
   const out = new Map<string, T>();
 
-  // 1. Add all non-deleted local items (unless remotely deleted after our last local edit).
   for (const item of localItems) {
     const remote = remoteMap.get(item.id);
     if (remote?.deleted_at && Number(remote.updated_at_ms) > localUpdatedAt) {
@@ -270,7 +312,6 @@ function mergeById<T extends { id: string }, R extends { id: string; deleted_at:
     }
   }
 
-  // 2. Add remote active items that aren't locally present (and weren't just deleted locally).
   for (const row of remoteRows) {
     if (row.deleted_at || deletedLocalSet.has(row.id) || out.has(row.id)) continue;
     out.set(row.id, fromRow(row));
@@ -279,8 +320,15 @@ function mergeById<T extends { id: string }, R extends { id: string; deleted_at:
   return { merged: [...out.values()], deletedLocally };
 }
 
-/** Performs a full pull-merge-push cycle against Supabase for the authenticated user. */
-export async function syncNow(): Promise<boolean> {
+export interface SyncOptions {
+  /** Force a full table pull instead of incremental delta pull. */
+  full?: boolean;
+  /** Pull-only pass triggered by remote Realtime changes (skips pushing if no local edits). */
+  pullOnly?: boolean;
+}
+
+/** Performs an incremental delta (or full) pull-merge-push cycle against Supabase. */
+export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
   if (!isSupabaseConfigured()) {
     setStatus('unconfigured');
     return false;
@@ -302,6 +350,10 @@ export async function syncNow(): Promise<boolean> {
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
     const meta = loadMeta(userId);
+    const useDelta = !opts.full && Boolean(meta?.cursorMs && meta.cursorMs > 0);
+    const cursor = useDelta ? Math.max(0, (meta?.cursorMs ?? 0) - 2000) : 0;
+    const deltaQuery = useDelta ? `select=*&updated_at_ms=gt.${cursor}` : 'select=*';
+
     const prevSubjects = new Set(meta?.subjectIds ?? []);
     const prevSessions = new Set(meta?.sessionIds ?? []);
     const prevPauses = new Set(meta?.pauseIds ?? []);
@@ -309,12 +361,12 @@ export async function syncNow(): Promise<boolean> {
 
     try {
       const [rSubjects, rSessions, rPauses, rPlans, rSettings, rTimer] = await Promise.all([
-        restSelect<RemoteSubjectRow>('subjects'),
-        restSelect<RemoteSessionRow>('study_sessions'),
-        restSelect<RemotePauseRow>('pause_gaps'),
-        restSelect<RemotePlanRow>('study_plans'),
-        restSelect<RemoteSettingsRow>('user_settings'),
-        restSelect<RemoteActiveTimerRow>('active_timers'),
+        restSelect<RemoteSubjectRow>('subjects', deltaQuery),
+        restSelect<RemoteSessionRow>('study_sessions', deltaQuery),
+        restSelect<RemotePauseRow>('pause_gaps', deltaQuery),
+        restSelect<RemotePlanRow>('study_plans', deltaQuery),
+        restSelect<RemoteSettingsRow>('user_settings', deltaQuery),
+        restSelect<RemoteActiveTimerRow>('active_timers', 'select=*'),
       ]);
 
       const local = getData();
@@ -331,7 +383,6 @@ export async function syncNow(): Promise<boolean> {
           ? { ...local.settings, ...remoteSettingsRow.settings }
           : local.settings;
 
-      // Cross-device active timer reconciliation (prefer the more recently updated state).
       const remoteTimerRow = rTimer[0];
       const mergedTimer: TimerState | null =
         remoteTimerRow && Number(remoteTimerRow.updated_at_ms) > localUpdatedAt
@@ -349,149 +400,158 @@ export async function syncNow(): Promise<boolean> {
         updatedAt: now,
       };
 
-      // Build upsert payloads (including soft-deleted tombstones for local deletions).
-      const subjectRows = [
-        ...merged.subjects.map((s) => ({
-          user_id: userId,
-          id: s.id,
-          name: s.name,
-          color: s.color,
-          category: s.category === 'extra' ? 'extra' : 'study',
-          default_book_title: s.defaultBookTitle ?? null,
-          total_pages: s.totalPages ?? null,
-          activity_note: s.activityNote ?? null,
-          archived: Boolean(s.archived),
-          exam_date: s.examDate ?? null,
-          mastery: s.mastery ?? null,
-          updated_at_ms: now,
-          deleted_at: null,
-        })),
-        ...subjectsRes.deletedLocally.map((id) => {
-          const prev = rSubjects.find((r) => r.id === id);
-          return {
-            user_id: userId,
-            id,
-            name: prev?.name ?? 'deleted',
-            color: prev?.color ?? '#888888',
-            category: prev?.category ?? 'study',
-            archived: true,
-            updated_at_ms: now,
-            deleted_at: nowIso,
-          };
-        }),
-      ];
+      const hasLocalDeletions =
+        subjectsRes.deletedLocally.length > 0 ||
+        sessionsRes.deletedLocally.length > 0 ||
+        pausesRes.deletedLocally.length > 0 ||
+        plansRes.deletedLocally.length > 0;
 
-      const sessionRows = [
-        ...merged.sessions.map((s) => ({
-          user_id: userId,
-          id: s.id,
-          subject_id: s.subjectId,
-          start_ms: s.start,
-          end_ms: s.end,
-          mode: s.mode,
-          plan_id: s.planId ?? null,
-          technique: s.technique ?? null,
-          pre_question: s.preQuestion ?? null,
-          recall_note: s.recallNote ?? null,
-          difficulty: s.difficulty ?? null,
-          confidence: s.confidence ?? null,
-          book_title: s.bookTitle ?? null,
-          pages_read: s.pagesRead ?? null,
-          golden_quote: s.goldenQuote ?? null,
-          updated_at_ms: now,
-          deleted_at: null,
-        })),
-        ...sessionsRes.deletedLocally.map((id) => {
-          const prev = rSessions.find((r) => r.id === id);
-          return {
-            user_id: userId,
-            id,
-            subject_id: prev?.subject_id ?? '',
-            start_ms: prev?.start_ms ?? 0,
-            end_ms: prev?.end_ms ?? 0,
-            mode: prev?.mode ?? 'stopwatch',
-            updated_at_ms: now,
-            deleted_at: nowIso,
-          };
-        }),
-      ];
+      const shouldPush = !opts.pullOnly || localDirty || hasLocalDeletions || !useDelta;
 
-      const pauseRows = [
-        ...(merged.pauses ?? []).map((p) => ({
-          user_id: userId,
-          id: p.id,
-          subject_id: p.subjectId,
-          start_ms: p.start,
-          end_ms: p.end,
-          mode: p.mode,
-          updated_at_ms: now,
-          deleted_at: null,
-        })),
-        ...pausesRes.deletedLocally.map((id) => {
-          const prev = rPauses.find((r) => r.id === id);
-          return {
+      if (shouldPush) {
+        const subjectRows = [
+          ...merged.subjects.map((s) => ({
             user_id: userId,
-            id,
-            subject_id: prev?.subject_id ?? null,
-            start_ms: prev?.start_ms ?? 0,
-            end_ms: prev?.end_ms ?? 0,
-            mode: prev?.mode ?? 'stopwatch',
+            id: s.id,
+            name: s.name,
+            color: s.color,
+            category: s.category === 'extra' ? 'extra' : 'study',
+            default_book_title: s.defaultBookTitle ?? null,
+            total_pages: s.totalPages ?? null,
+            activity_note: s.activityNote ?? null,
+            archived: Boolean(s.archived),
+            exam_date: s.examDate ?? null,
+            mastery: s.mastery ?? null,
             updated_at_ms: now,
-            deleted_at: nowIso,
-          };
-        }),
-      ];
+            deleted_at: null,
+          })),
+          ...subjectsRes.deletedLocally.map((id) => {
+            const prev = rSubjects.find((r) => r.id === id);
+            return {
+              user_id: userId,
+              id,
+              name: prev?.name ?? 'deleted',
+              color: prev?.color ?? '#888888',
+              category: prev?.category ?? 'study',
+              archived: true,
+              updated_at_ms: now,
+              deleted_at: nowIso,
+            };
+          }),
+        ];
 
-      const planRows = [
-        ...merged.plans.map((p) => ({
-          user_id: userId,
-          id: p.id,
-          subject_id: p.subjectId,
-          title: p.title,
-          start_ms: p.start,
-          end_ms: p.end,
-          status: p.status,
-          kind: p.kind ?? null,
-          technique: p.technique ?? null,
-          chunks: p.chunks ?? null,
-          topic_key: p.topicKey ?? null,
-          review_step: p.reviewStep ?? null,
-          source_plan_id: p.sourcePlanId ?? null,
-          updated_at_ms: now,
-          deleted_at: null,
-        })),
-        ...plansRes.deletedLocally.map((id) => {
-          const prev = rPlans.find((r) => r.id === id);
-          return {
+        const sessionRows = [
+          ...merged.sessions.map((s) => ({
             user_id: userId,
-            id,
-            subject_id: prev?.subject_id ?? '',
-            title: prev?.title ?? 'deleted',
-            start_ms: prev?.start_ms ?? 0,
-            end_ms: prev?.end_ms ?? 0,
-            status: prev?.status ?? 'dropped',
+            id: s.id,
+            subject_id: s.subjectId,
+            start_ms: s.start,
+            end_ms: s.end,
+            mode: s.mode,
+            plan_id: s.planId ?? null,
+            technique: s.technique ?? null,
+            pre_question: s.preQuestion ?? null,
+            recall_note: s.recallNote ?? null,
+            difficulty: s.difficulty ?? null,
+            confidence: s.confidence ?? null,
+            book_title: s.bookTitle ?? null,
+            pages_read: s.pagesRead ?? null,
+            golden_quote: s.goldenQuote ?? null,
             updated_at_ms: now,
-            deleted_at: nowIso,
-          };
-        }),
-      ];
+            deleted_at: null,
+          })),
+          ...sessionsRes.deletedLocally.map((id) => {
+            const prev = rSessions.find((r) => r.id === id);
+            return {
+              user_id: userId,
+              id,
+              subject_id: prev?.subject_id ?? '',
+              start_ms: prev?.start_ms ?? 0,
+              end_ms: prev?.end_ms ?? 0,
+              mode: prev?.mode ?? 'stopwatch',
+              updated_at_ms: now,
+              deleted_at: nowIso,
+            };
+          }),
+        ];
 
-      await Promise.all([
-        restUpsert('subjects', subjectRows, 'user_id,id'),
-        restUpsert('study_sessions', sessionRows, 'user_id,id'),
-        restUpsert('pause_gaps', pauseRows, 'user_id,id'),
-        restUpsert('study_plans', planRows, 'user_id,id'),
-        restUpsert(
-          'user_settings',
-          [{ user_id: userId, settings: merged.settings, updated_at_ms: now, updated_at: nowIso }],
-          'user_id',
-        ),
-        restUpsert(
-          'active_timers',
-          [{ user_id: userId, state: merged.timer, device_id: getDeviceId(), updated_at_ms: now, updated_at: nowIso }],
-          'user_id',
-        ),
-      ]);
+        const pauseRows = [
+          ...(merged.pauses ?? []).map((p) => ({
+            user_id: userId,
+            id: p.id,
+            subject_id: p.subjectId,
+            start_ms: p.start,
+            end_ms: p.end,
+            mode: p.mode,
+            updated_at_ms: now,
+            deleted_at: null,
+          })),
+          ...pausesRes.deletedLocally.map((id) => {
+            const prev = rPauses.find((r) => r.id === id);
+            return {
+              user_id: userId,
+              id,
+              subject_id: prev?.subject_id ?? null,
+              start_ms: prev?.start_ms ?? 0,
+              end_ms: prev?.end_ms ?? 0,
+              mode: prev?.mode ?? 'stopwatch',
+              updated_at_ms: now,
+              deleted_at: nowIso,
+            };
+          }),
+        ];
+
+        const planRows = [
+          ...merged.plans.map((p) => ({
+            user_id: userId,
+            id: p.id,
+            subject_id: p.subjectId,
+            title: p.title,
+            start_ms: p.start,
+            end_ms: p.end,
+            status: p.status,
+            kind: p.kind ?? null,
+            technique: p.technique ?? null,
+            chunks: p.chunks ?? null,
+            topic_key: p.topicKey ?? null,
+            review_step: p.reviewStep ?? null,
+            source_plan_id: p.sourcePlanId ?? null,
+            updated_at_ms: now,
+            deleted_at: null,
+          })),
+          ...plansRes.deletedLocally.map((id) => {
+            const prev = rPlans.find((r) => r.id === id);
+            return {
+              user_id: userId,
+              id,
+              subject_id: prev?.subject_id ?? '',
+              title: prev?.title ?? 'deleted',
+              start_ms: prev?.start_ms ?? 0,
+              end_ms: prev?.end_ms ?? 0,
+              status: prev?.status ?? 'dropped',
+              updated_at_ms: now,
+              deleted_at: nowIso,
+            };
+          }),
+        ];
+
+        await Promise.all([
+          restUpsert('subjects', subjectRows, 'user_id,id'),
+          restUpsert('study_sessions', sessionRows, 'user_id,id'),
+          restUpsert('pause_gaps', pauseRows, 'user_id,id'),
+          restUpsert('study_plans', planRows, 'user_id,id'),
+          restUpsert(
+            'user_settings',
+            [{ user_id: userId, settings: merged.settings, updated_at_ms: now, updated_at: nowIso }],
+            'user_id',
+          ),
+          restUpsert(
+            'active_timers',
+            [{ user_id: userId, state: merged.timer, device_id: getDeviceId(), updated_at_ms: now, updated_at: nowIso }],
+            'user_id',
+          ),
+        ]);
+      }
 
       applyingRemote = true;
       try {
@@ -500,10 +560,22 @@ export async function syncNow(): Promise<boolean> {
         applyingRemote = false;
       }
 
+      const maxRemoteTs = Math.max(
+        now,
+        ...rSubjects.map((r) => Number(r.updated_at_ms || 0)),
+        ...rSessions.map((r) => Number(r.updated_at_ms || 0)),
+        ...rPauses.map((r) => Number(r.updated_at_ms || 0)),
+        ...rPlans.map((r) => Number(r.updated_at_ms || 0)),
+        ...rSettings.map((r) => Number(r.updated_at_ms || 0)),
+      );
+
+      localDirty = false;
       lastSync = now;
+      lastMode = useDelta ? 'delta' : 'full';
       saveMeta({
         userId,
         lastSyncAt: now,
+        cursorMs: maxRemoteTs,
         deviceId: getDeviceId(),
         subjectIds: merged.subjects.map((s) => s.id),
         sessionIds: merged.sessions.map((s) => s.id),
@@ -534,7 +606,6 @@ let lastTimerSig = '';
 
 function timerSignature(t: TimerState | null): string {
   if (!t) return 'null';
-  // Ignore per-second heartbeat ticks so we only push meaningful timer transitions.
   return JSON.stringify({
     mode: t.mode,
     status: t.status,
@@ -577,6 +648,7 @@ async function pushActiveTimerOnly() {
 
 function schedulePush(d: AppData) {
   if (applyingRemote) return;
+  localDirty = true;
   if (!isSupabaseConfigured() || !getAuthSession()) return;
 
   const sig = timerSignature(d.timer);
@@ -644,16 +716,29 @@ export function initCloudSync() {
     }
     lastSync = Date.now();
     emit();
+    emitNotice('timer');
+  });
+
+  onRemoteDataChange(() => {
+    if (applyingRemote || inFlight) return;
+    clearTimeout(remotePullTimer);
+    remotePullTimer = setTimeout(() => {
+      void syncNow({ pullOnly: true }).then((ok) => {
+        if (ok) emitNotice('data');
+      });
+    }, 650);
   });
 
   onAuthChange((session) => {
     if (!session) {
       clearTimeout(pushTimer);
       clearTimeout(timerPushHandle);
+      clearTimeout(remotePullTimer);
       disconnectRealtime();
       clearSyncMeta();
       setStatus(isSupabaseConfigured() ? 'signed-out' : 'unconfigured');
     } else {
+      localDirty = true;
       void syncNow();
       void connectRealtime();
     }

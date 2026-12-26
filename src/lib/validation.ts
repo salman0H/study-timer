@@ -127,6 +127,23 @@ export function validateAuthForm(input: { email: string; password: string }): Va
   return { ok: true, data: { email, password } };
 }
 
+/** Validates an email address for password reset requests. */
+export function validateEmailOnly(emailRaw: string): ValidationResult<{ email: string }> {
+  const email = emailRaw.trim();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, errors: { email: 'errEmailInvalid' } };
+  }
+  return { ok: true, data: { email } };
+}
+
+/** Validates a new password during recovery. */
+export function validatePasswordOnly(password: string): ValidationResult<{ password: string }> {
+  if (!password || password.length < 6) {
+    return { ok: false, errors: { password: 'errPasswordShort' } };
+  }
+  return { ok: true, data: { password } };
+}
+
 /** Validates a Supabase project URL and public anon/publishable key. */
 export function validateSupabaseConfig(input: { url: string; anonKey: string }): ValidationResult<SupabaseConfigValues> {
   const errors: Record<string, Key> = {};

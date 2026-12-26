@@ -1086,9 +1086,61 @@ body[data-view='account'] #view-account {
   border: 1px solid var(--border);
   color: var(--muted);
 }
+.auth-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.profile-name-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+.profile-name-row input {
+  height: 2.55rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.profile-name-row .btn {
+  height: 2.55rem;
+  flex: none;
+}
+.device-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.sync-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  padding-top: 0.45rem;
+  border-top: 1px dashed var(--border);
+}
+.sync-stat-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+  padding: 0.5rem 0.35rem;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.sync-stat-box strong {
+  font-size: 1.05rem;
+  line-height: 1.2;
+}
 .auth-actions-stack {
   display: flex;
   flex-direction: column;
+  gap: 0.6rem;
+}
+.auth-actions-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: 0.6rem;
 }
 .auth-env-note {
