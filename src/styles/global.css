@@ -1225,8 +1225,8 @@ dialog::backdrop { background: rgb(20 20 19 / 0.45); }
     background: #ece2d0;
   }
   .auth-art {
-    top: 2.3rem;
-    height: calc(100% - 2.3rem);
+    top: 0;
+    height: 100%;
     object-fit: cover;
     object-position: center top;
   }
@@ -1346,8 +1346,8 @@ dialog::backdrop { background: rgb(20 20 19 / 0.45); }
     height: clamp(325px, 46dvh, 415px);
   }
   .auth-art {
-    top: 2.15rem;
-    height: calc(100% - 2.15rem);
+    top: 0;
+    height: 100%;
   }
   .auth-visual-top {
     padding: max(0.65rem, env(safe-area-inset-top)) 0.85rem 0.4rem;
