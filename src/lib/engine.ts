@@ -380,7 +380,7 @@ export function tick(now = Date.now()): { gapFrom: number; gapTo: number } | nul
     changed = true;
   }
   if (changed) update(() => {});
-  else if (now - t.heartbeat > 15_000) update((x) => x.timer && (x.timer.heartbeat = now), { silent: true });
+  else if (now - t.heartbeat > 15_000) update((x) => x.timer && (x.timer.heartbeat = now), { silent: true, localOnly: true });
   return null;
 }
 

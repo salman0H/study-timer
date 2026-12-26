@@ -13,6 +13,7 @@ const early = new Set<(d: AppData) => void>();
 const listeners = new Set<(d: AppData) => void>();
 const persistHooks = new Set<(d: AppData) => void>();
 let timer: ReturnType<typeof setTimeout> | undefined;
+let dirtyForCloud = false;
 
 async function load(): Promise<AppData | null> {
   try {
@@ -26,6 +27,8 @@ async function load(): Promise<AppData | null> {
 async function persist() {
   clearTimeout(timer);
   timer = undefined;
+  const notifyCloud = dirtyForCloud;
+  dirtyForCloud = false;
   try {
     await set(KEY, data);
   } catch {
@@ -34,7 +37,7 @@ async function persist() {
   localStorage.setItem('st-lang', data.settings.lang);
   localStorage.setItem('st-theme', data.settings.theme);
   channel?.postMessage('changed');
-  persistHooks.forEach((fn) => fn(data));
+  if (notifyCloud) persistHooks.forEach((fn) => fn(data));
 }
 
 const emit = () => {
@@ -50,17 +53,20 @@ export const ready: Promise<AppData> = load().then((saved) => {
 export const getData = () => data;
 
 /** Mutates state, schedules a save and notifies subscribers (unless silent). */
-export function update(fn: (d: AppData) => void, opts: { silent?: boolean } = {}) {
+export function update(fn: (d: AppData) => void, opts: { silent?: boolean; localOnly?: boolean } = {}) {
   fn(data);
-  data.updatedAt = Date.now();
+  if (!opts.localOnly) {
+    data.updatedAt = Date.now();
+    dirtyForCloud = true;
+  }
   clearTimeout(timer);
   timer = setTimeout(persist, 250);
   if (!opts.silent) emit();
 }
 
-export function replaceData(next: AppData) {
+export function replaceData(next: AppData, opts: { localOnly?: boolean } = {}) {
   data = next;
-  update(() => {});
+  update(() => {}, opts);
 }
 
 /** `early` subscribers (language/theme) run before render subscribers. */

@@ -1,9 +1,9 @@
 /**
- * Offline-first Cloud SyncAdapter for Supabase (Phases 1–3).
+ * Offline-first Cloud SyncAdapter for Supabase (Phases 1–3, Low-Resource Optimized).
  * - Phase 1: IndexedDB source of truth, guest-data merge, soft deletes, background sync.
  * - Phase 2: Live active_timers WebSocket mirror across devices.
- * - Phase 3: Incremental delta sync (updated_at_ms cursor), multi-table live Realtime sync,
- *            echo-loop suppression, and friendly device identification.
+ * - Phase 3: Incremental delta sync (updated_at_ms cursor), dirty-only row upserts,
+ *            targeted table pulls on Realtime, background WebSocket sleep, and echo suppression.
  */
 import type { AppData, PauseGap, Plan, Session, Settings, Subject, TimerState } from './types';
 import { getData, onPersist, replaceData } from './store';
@@ -28,6 +28,8 @@ import {
 export type CloudStatus = 'unconfigured' | 'signed-out' | 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
 export type { RealtimeStatus };
 
+type SyncTable = 'subjects' | 'study_sessions' | 'pause_gaps' | 'study_plans' | 'user_settings' | 'active_timers';
+
 interface SyncMeta {
   userId: string;
   lastSyncAt: number;
@@ -37,6 +39,12 @@ interface SyncMeta {
   sessionIds: string[];
   pauseIds: string[];
   planIds: string[];
+  subjectHashes?: Record<string, string>;
+  sessionHashes?: Record<string, string>;
+  pauseHashes?: Record<string, string>;
+  planHashes?: Record<string, string>;
+  settingsHash?: string;
+  timerHash?: string;
 }
 
 interface RemoteSubjectRow {
@@ -119,20 +127,54 @@ interface RemoteActiveTimerRow {
 
 const META_KEY = 'study-timer:cloud-sync-meta';
 const DEVICE_KEY = 'study-timer:device-id';
+const BG_DISCONNECT_MS = 45_000;
+const ECHO_GUARD_MS = 4000;
 
 let status: CloudStatus = 'unconfigured';
 let lastSync = 0;
 let lastMode: 'full' | 'delta' = 'full';
 let lastErr = '';
 let applyingRemote = false;
-let localDirty = true;
+let localDirty = false;
 let lastPushAt = 0;
+let lastPushedTimerHash = '';
+let lastNonTimerHash = '';
 let inFlight: Promise<boolean> | null = null;
 let pushTimer: ReturnType<typeof setTimeout> | undefined;
 let remotePullTimer: ReturnType<typeof setTimeout> | undefined;
+let bgDisconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let hiddenAt = 0;
+const pendingRemoteTables = new Set<SyncTable>();
 const listeners = new Set<() => void>();
 const noticeListeners = new Set<(kind: 'timer' | 'data') => void>();
+
+/** Fast, zero-dependency FNV-1a 32-bit hash for dirty-row diffing. */
+function hashStr(str: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+const hashObj = (v: unknown): string => hashStr(JSON.stringify(v));
+
+function buildHashMap<T extends { id: string }>(items: T[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const item of items) map[item.id] = hashObj(item);
+  return map;
+}
+
+function nonTimerFingerprint(d: AppData): string {
+  return hashObj({
+    s: d.subjects,
+    e: d.sessions,
+    g: d.pauses ?? [],
+    p: d.plans,
+    c: d.settings,
+  });
+}
 
 function getDeviceId(): string {
   try {
@@ -198,6 +240,7 @@ export function clearSyncMeta() {
   lastSync = 0;
   lastMode = 'full';
   localDirty = true;
+  lastPushedTimerHash = '';
 }
 
 const emit = () => listeners.forEach((fn) => fn());
@@ -322,13 +365,15 @@ function mergeById<T extends { id: string }, R extends { id: string; deleted_at:
 }
 
 export interface SyncOptions {
-  /** Force a full table pull instead of incremental delta pull. */
+  /** Force a full table pull and push instead of incremental delta/dirty sync. */
   full?: boolean;
   /** Pull-only pass triggered by remote Realtime changes (skips pushing if no local edits). */
   pullOnly?: boolean;
+  /** Limit pull queries to specific tables that changed remotely. */
+  onlyTables?: SyncTable[];
 }
 
-/** Performs an incremental delta (or full) pull-merge-push cycle against Supabase. */
+/** Performs an incremental delta pull + dirty-only row push cycle against Supabase. */
 export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
   if (!isSupabaseConfigured()) {
     setStatus('unconfigured');
@@ -355,19 +400,27 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
     const cursor = useDelta ? Math.max(0, (meta?.cursorMs ?? 0) - 2000) : 0;
     const deltaQuery = useDelta ? `select=*&updated_at_ms=gt.${cursor}` : 'select=*';
 
+    const tableFilter = opts.onlyTables?.length ? new Set<SyncTable>(opts.onlyTables) : null;
+    const want = (t: SyncTable) => !tableFilter || tableFilter.has(t);
+
     const prevSubjects = new Set(meta?.subjectIds ?? []);
     const prevSessions = new Set(meta?.sessionIds ?? []);
     const prevPauses = new Set(meta?.pauseIds ?? []);
     const prevPlans = new Set(meta?.planIds ?? []);
 
+    const prevSubjectHashes = opts.full ? {} : (meta?.subjectHashes ?? {});
+    const prevSessionHashes = opts.full ? {} : (meta?.sessionHashes ?? {});
+    const prevPauseHashes = opts.full ? {} : (meta?.pauseHashes ?? {});
+    const prevPlanHashes = opts.full ? {} : (meta?.planHashes ?? {});
+
     try {
       const [rSubjects, rSessions, rPauses, rPlans, rSettings, rTimer] = await Promise.all([
-        restSelect<RemoteSubjectRow>('subjects', deltaQuery),
-        restSelect<RemoteSessionRow>('study_sessions', deltaQuery),
-        restSelect<RemotePauseRow>('pause_gaps', deltaQuery),
-        restSelect<RemotePlanRow>('study_plans', deltaQuery),
-        restSelect<RemoteSettingsRow>('user_settings', deltaQuery),
-        restSelect<RemoteActiveTimerRow>('active_timers', 'select=*'),
+        want('subjects') ? restSelect<RemoteSubjectRow>('subjects', deltaQuery) : Promise.resolve<RemoteSubjectRow[]>([]),
+        want('study_sessions') ? restSelect<RemoteSessionRow>('study_sessions', deltaQuery) : Promise.resolve<RemoteSessionRow[]>([]),
+        want('pause_gaps') ? restSelect<RemotePauseRow>('pause_gaps', deltaQuery) : Promise.resolve<RemotePauseRow[]>([]),
+        want('study_plans') ? restSelect<RemotePlanRow>('study_plans', deltaQuery) : Promise.resolve<RemotePlanRow[]>([]),
+        want('user_settings') ? restSelect<RemoteSettingsRow>('user_settings', deltaQuery) : Promise.resolve<RemoteSettingsRow[]>([]),
+        want('active_timers') ? restSelect<RemoteActiveTimerRow>('active_timers', 'select=*') : Promise.resolve<RemoteActiveTimerRow[]>([]),
       ]);
 
       const local = getData();
@@ -401,17 +454,26 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
         updatedAt: now,
       };
 
+      const nextSubjectHashes = buildHashMap(merged.subjects);
+      const nextSessionHashes = buildHashMap(merged.sessions);
+      const nextPauseHashes = buildHashMap(merged.pauses ?? []);
+      const nextPlanHashes = buildHashMap(merged.plans);
+      const nextSettingsHash = hashObj(merged.settings);
+      const nextTimerHash = hashStr(timerSignature(merged.timer));
+
       const hasLocalDeletions =
         subjectsRes.deletedLocally.length > 0 ||
         sessionsRes.deletedLocally.length > 0 ||
         pausesRes.deletedLocally.length > 0 ||
         plansRes.deletedLocally.length > 0;
 
-      const shouldPush = !opts.pullOnly || localDirty || hasLocalDeletions || !useDelta;
+      const shouldPush = !opts.pullOnly || localDirty || hasLocalDeletions || !useDelta || Boolean(opts.full);
 
       if (shouldPush) {
+        // Dirty-only upserts: send only rows whose fingerprint changed since last sync (or full resync).
+        const dirtySubjects = merged.subjects.filter((s) => opts.full || prevSubjectHashes[s.id] !== nextSubjectHashes[s.id]);
         const subjectRows = [
-          ...merged.subjects.map((s) => ({
+          ...dirtySubjects.map((s) => ({
             user_id: userId,
             id: s.id,
             name: s.name,
@@ -441,8 +503,9 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
           }),
         ];
 
+        const dirtySessions = merged.sessions.filter((s) => opts.full || prevSessionHashes[s.id] !== nextSessionHashes[s.id]);
         const sessionRows = [
-          ...merged.sessions.map((s) => ({
+          ...dirtySessions.map((s) => ({
             user_id: userId,
             id: s.id,
             subject_id: s.subjectId,
@@ -476,8 +539,9 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
           }),
         ];
 
+        const dirtyPauses = (merged.pauses ?? []).filter((p) => opts.full || prevPauseHashes[p.id] !== nextPauseHashes[p.id]);
         const pauseRows = [
-          ...(merged.pauses ?? []).map((p) => ({
+          ...dirtyPauses.map((p) => ({
             user_id: userId,
             id: p.id,
             subject_id: p.subjectId,
@@ -502,8 +566,9 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
           }),
         ];
 
+        const dirtyPlans = merged.plans.filter((p) => opts.full || prevPlanHashes[p.id] !== nextPlanHashes[p.id]);
         const planRows = [
-          ...merged.plans.map((p) => ({
+          ...dirtyPlans.map((p) => ({
             user_id: userId,
             id: p.id,
             subject_id: p.subjectId,
@@ -536,30 +601,55 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
           }),
         ];
 
-        await Promise.all([
-          restUpsert('subjects', subjectRows, 'user_id,id'),
-          restUpsert('study_sessions', sessionRows, 'user_id,id'),
-          restUpsert('pause_gaps', pauseRows, 'user_id,id'),
-          restUpsert('study_plans', planRows, 'user_id,id'),
-          restUpsert(
-            'user_settings',
-            [{ user_id: userId, settings: merged.settings, updated_at_ms: now, updated_at: nowIso }],
-            'user_id',
-          ),
-          restUpsert(
-            'active_timers',
-            [{ user_id: userId, state: merged.timer, device_id: getDeviceId(), updated_at_ms: now, updated_at: nowIso }],
-            'user_id',
-          ),
-        ]);
-        lastPushAt = Date.now();
+        const settingsChanged = opts.full || meta?.settingsHash !== nextSettingsHash;
+        const timerChanged = opts.full || (meta?.timerHash !== nextTimerHash && lastPushedTimerHash !== nextTimerHash);
+
+        const ops: Promise<void>[] = [];
+        if (subjectRows.length) ops.push(restUpsert('subjects', subjectRows, 'user_id,id'));
+        if (sessionRows.length) ops.push(restUpsert('study_sessions', sessionRows, 'user_id,id'));
+        if (pauseRows.length) ops.push(restUpsert('pause_gaps', pauseRows, 'user_id,id'));
+        if (planRows.length) ops.push(restUpsert('study_plans', planRows, 'user_id,id'));
+        if (settingsChanged) {
+          ops.push(
+            restUpsert(
+              'user_settings',
+              [{ user_id: userId, settings: merged.settings, updated_at_ms: now, updated_at: nowIso }],
+              'user_id',
+            ),
+          );
+        }
+        if (timerChanged) {
+          ops.push(
+            restUpsert(
+              'active_timers',
+              [{ user_id: userId, state: merged.timer, device_id: getDeviceId(), updated_at_ms: now, updated_at: nowIso }],
+              'user_id',
+            ),
+          );
+        }
+
+        if (ops.length) {
+          await Promise.all(ops);
+          lastPushAt = Date.now();
+          if (timerChanged) lastPushedTimerHash = nextTimerHash;
+        }
       }
 
-      applyingRemote = true;
-      try {
-        replaceData(merged);
-      } finally {
-        applyingRemote = false;
+      const hadRemoteUpdates =
+        rSubjects.length > 0 ||
+        rSessions.length > 0 ||
+        rPauses.length > 0 ||
+        rPlans.length > 0 ||
+        rSettings.length > 0 ||
+        Boolean(remoteTimerRow && Number(remoteTimerRow.updated_at_ms) > localUpdatedAt);
+
+      if (hadRemoteUpdates || opts.full) {
+        applyingRemote = true;
+        try {
+          replaceData(merged, { localOnly: true });
+        } finally {
+          applyingRemote = false;
+        }
       }
 
       const maxRemoteTs = Math.max(
@@ -574,6 +664,8 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
       localDirty = false;
       lastSync = now;
       lastMode = useDelta ? 'delta' : 'full';
+      lastNonTimerHash = nonTimerFingerprint(merged);
+      lastTimerSig = timerSignature(merged.timer);
       saveMeta({
         userId,
         lastSyncAt: now,
@@ -583,6 +675,12 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
         sessionIds: merged.sessions.map((s) => s.id),
         pauseIds: (merged.pauses ?? []).map((p) => p.id),
         planIds: merged.plans.map((p) => p.id),
+        subjectHashes: nextSubjectHashes,
+        sessionHashes: nextSessionHashes,
+        pauseHashes: nextPauseHashes,
+        planHashes: nextPlanHashes,
+        settingsHash: nextSettingsHash,
+        timerHash: nextTimerHash,
       });
       setStatus('synced');
       return true;
@@ -628,6 +726,9 @@ async function pushActiveTimerOnly() {
   if (applyingRemote || !isSupabaseConfigured()) return;
   const session = getAuthSession();
   if (!session || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+  const currentTimer = getData().timer;
+  const tHash = hashStr(timerSignature(currentTimer));
+  if (tHash === lastPushedTimerHash) return;
   const now = Date.now();
   try {
     await restUpsert(
@@ -635,7 +736,7 @@ async function pushActiveTimerOnly() {
       [
         {
           user_id: session.user.id,
-          state: getData().timer,
+          state: currentTimer,
           device_id: getDeviceId(),
           updated_at_ms: now,
           updated_at: new Date(now).toISOString(),
@@ -643,6 +744,16 @@ async function pushActiveTimerOnly() {
       ],
       'user_id',
     );
+    lastPushAt = Date.now();
+    lastPushedTimerHash = tHash;
+    const meta = loadMeta(session.user.id);
+    if (meta) {
+      meta.timerHash = tHash;
+      meta.lastSyncAt = now;
+      saveMeta(meta);
+    }
+    lastSync = now;
+    setStatus('synced');
   } catch {
     // Full sync will retry when online.
   }
@@ -650,18 +761,23 @@ async function pushActiveTimerOnly() {
 
 function schedulePush(d: AppData) {
   if (applyingRemote) return;
-  localDirty = true;
   if (!isSupabaseConfigured() || !getAuthSession()) return;
 
   const sig = timerSignature(d.timer);
-  if (sig !== lastTimerSig) {
+  const timerChanged = sig !== lastTimerSig;
+  if (timerChanged) {
     lastTimerSig = sig;
     clearTimeout(timerPushHandle);
-    timerPushHandle = setTimeout(() => void pushActiveTimerOnly(), 260);
+    timerPushHandle = setTimeout(() => void pushActiveTimerOnly(), 400);
   }
 
-  clearTimeout(pushTimer);
-  pushTimer = setTimeout(() => void syncNow(), 1800);
+  // Only schedule a full table sync when non-timer tables actually changed.
+  const ntHash = nonTimerFingerprint(d);
+  if (ntHash !== lastNonTimerHash) {
+    localDirty = true;
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(() => void syncNow(), 3000);
+  }
 }
 
 export const liveSyncStatus = (): RealtimeStatus => realtimeStatus();
@@ -673,7 +789,9 @@ export function initCloudSync() {
   if (initialized) return;
   initialized = true;
 
-  lastTimerSig = timerSignature(getData().timer);
+  const initial = getData();
+  lastTimerSig = timerSignature(initial.timer);
+  lastNonTimerHash = nonTimerFingerprint(initial);
 
   const refreshState = () => {
     if (!isSupabaseConfigured()) {
@@ -689,6 +807,7 @@ export function initCloudSync() {
     }
     const meta = loadMeta(session.user.id);
     lastSync = meta?.lastSyncAt ?? 0;
+    lastPushedTimerHash = meta?.timerHash ?? '';
     setStatus(navigator.onLine ? 'idle' : 'offline');
     if (navigator.onLine) {
       void syncNow();
@@ -706,13 +825,17 @@ export function initCloudSync() {
     const nextSig = timerSignature(ev.state);
     if (nextSig === lastTimerSig) return;
     lastTimerSig = nextSig;
+    lastPushedTimerHash = hashStr(nextSig);
     applyingRemote = true;
     try {
-      replaceData({
-        ...local,
-        timer: ev.state,
-        updatedAt: Math.max(local.updatedAt, ev.updatedAtMs || Date.now()),
-      });
+      replaceData(
+        {
+          ...local,
+          timer: ev.state,
+          updatedAt: Math.max(local.updatedAt, ev.updatedAtMs || Date.now()),
+        },
+        { localOnly: true },
+      );
     } finally {
       applyingRemote = false;
     }
@@ -721,15 +844,29 @@ export function initCloudSync() {
     emitNotice('timer');
   });
 
-  onRemoteDataChange(() => {
+  onRemoteDataChange((table) => {
     if (applyingRemote || inFlight) return;
     // Ignore Realtime postgres_changes echoes triggered by this device's own push.
-    if (Date.now() - lastPushAt < 4000) return;
+    if (Date.now() - lastPushAt < ECHO_GUARD_MS) return;
+    if (
+      table === 'subjects' ||
+      table === 'study_sessions' ||
+      table === 'pause_gaps' ||
+      table === 'study_plans' ||
+      table === 'user_settings'
+    ) {
+      pendingRemoteTables.add(table);
+    }
     clearTimeout(remotePullTimer);
     remotePullTimer = setTimeout(() => {
-      if (Date.now() - lastPushAt < 4000) return;
-      void syncNow({ pullOnly: true });
-    }, 650);
+      if (Date.now() - lastPushAt < ECHO_GUARD_MS) {
+        pendingRemoteTables.clear();
+        return;
+      }
+      const tables = [...pendingRemoteTables];
+      pendingRemoteTables.clear();
+      void syncNow({ pullOnly: true, ...(tables.length ? { onlyTables: tables } : {}) });
+    }, 800);
   });
 
   onAuthChange((session) => {
@@ -737,6 +874,8 @@ export function initCloudSync() {
       clearTimeout(pushTimer);
       clearTimeout(timerPushHandle);
       clearTimeout(remotePullTimer);
+      clearTimeout(bgDisconnectTimer);
+      pendingRemoteTables.clear();
       disconnectRealtime();
       clearSyncMeta();
       setStatus(isSupabaseConfigured() ? 'signed-out' : 'unconfigured');
@@ -764,9 +903,22 @@ export function initCloudSync() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       hiddenAt = Date.now();
-    } else if (hiddenAt && Date.now() - hiddenAt > 20_000 && isSupabaseConfigured() && getAuthSession()) {
-      void syncNow();
-      void connectRealtime();
+      // Free WebSocket connection slot if tab stays in background > 45s.
+      clearTimeout(bgDisconnectTimer);
+      bgDisconnectTimer = setTimeout(() => {
+        if (document.visibilityState === 'hidden') disconnectRealtime();
+      }, BG_DISCONNECT_MS);
+    } else {
+      clearTimeout(bgDisconnectTimer);
+      const wasHiddenMs = hiddenAt ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      if (isSupabaseConfigured() && getAuthSession() && navigator.onLine) {
+        const needsReconnect = realtimeStatus() === 'disconnected';
+        if (needsReconnect) void connectRealtime();
+        if (wasHiddenMs > 20_000 || needsReconnect) {
+          void syncNow({ pullOnly: !localDirty });
+        }
+      }
     }
   });
 
