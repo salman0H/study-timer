@@ -11,6 +11,72 @@ const numbers = [
 
 <section id="view-settings" class="view" data-view="settings" hidden>
   <div class="settings-layout">
+    <div class="card cloud-card" id="cloud-account-card">
+      <div class="card-head">
+        <h3 data-i18n="cloudAccount"></h3>
+        <span class="sync-badge" id="cloud-status-badge" hidden></span>
+      </div>
+      <p class="muted sm" data-i18n="cloudDesc"></p>
+
+      <!-- Signed-in account state -->
+      <div id="cloud-signed-in" class="stack-sm cloud-section" hidden>
+        <div class="cloud-user-box">
+          <strong id="cloud-user-email" dir="ltr"></strong>
+          <span class="muted sm" id="cloud-last-sync"></span>
+          <span class="field-error" id="cloud-sync-error" hidden></span>
+        </div>
+        <div class="row wrap">
+          <button class="btn primary" type="button" id="cloud-sync-btn" data-i18n="syncNow"></button>
+          <button class="btn ghost" type="button" id="cloud-signout-btn" data-i18n="authSignOut"></button>
+        </div>
+      </div>
+
+      <!-- Sign-in / Sign-up form -->
+      <div id="cloud-auth-wrap" class="stack-sm cloud-section" hidden>
+        <div class="segmented" role="tablist" id="auth-mode-tabs">
+          <button type="button" role="tab" data-auth-mode="signin" aria-selected="true" data-i18n="authSignIn"></button>
+          <button type="button" role="tab" data-auth-mode="signup" aria-selected="false" data-i18n="authSignUp"></button>
+        </div>
+        <form id="cloud-auth-form" class="stack-sm" novalidate>
+          <label class="field">
+            <span data-i18n="authEmail"></span>
+            <input type="email" name="authEmail" dir="ltr" autocomplete="email" data-i18n-ph="authEmailPh" />
+            <span class="field-error" data-err="email" hidden></span>
+          </label>
+          <label class="field">
+            <span data-i18n="authPassword"></span>
+            <input type="password" name="authPassword" dir="ltr" autocomplete="current-password" data-i18n-ph="authPasswordPh" />
+            <span class="field-error" data-err="password" hidden></span>
+          </label>
+          <span class="field-error" id="cloud-auth-error" hidden></span>
+          <button class="btn primary" type="submit" id="cloud-auth-submit" data-i18n="authSignIn"></button>
+        </form>
+      </div>
+
+      <!-- Optional runtime Supabase configuration (hidden when build-time .env is set) -->
+      <details class="plan-details cloud-setup" id="cloud-config-details">
+        <summary class="sm muted" data-i18n="cloudSetupTitle"></summary>
+        <p class="field-hint muted" data-i18n="cloudSetupHint"></p>
+        <form id="cloud-config-form" class="stack-sm" novalidate>
+          <label class="field">
+            <span data-i18n="supabaseUrlLabel"></span>
+            <input type="url" name="sbUrl" dir="ltr" spellcheck="false" autocomplete="off" data-i18n-ph="supabaseUrlPh" />
+            <span class="field-error" data-err="url" hidden></span>
+          </label>
+          <label class="field">
+            <span data-i18n="supabaseKeyLabel"></span>
+            <input type="text" name="sbKey" dir="ltr" spellcheck="false" autocomplete="off" data-i18n-ph="supabaseKeyPh" />
+            <span class="field-error" data-err="anonKey" hidden></span>
+          </label>
+          <div class="row wrap">
+            <button class="btn primary sm" type="submit" data-i18n="saveCloudConfig"></button>
+            <button class="btn ghost sm" type="button" id="cloud-config-clear" data-i18n="clearCloudConfig" hidden></button>
+          </div>
+        </form>
+      </details>
+      <p class="field-hint muted" id="cloud-env-note" data-i18n="cloudConfigEnv" hidden></p>
+    </div>
+
     <div class="card">
       <div class="card-head"><h3 data-i18n="subjects"></h3></div>
       <form id="subject-form" class="row">
@@ -88,14 +154,135 @@ const numbers = [
   import { normalizeBackup } from '../lib/importer';
   import { emptyData } from '../lib/model';
   import { formatJ, latinDigits, toJ } from '../lib/jalali';
-  import { t } from '../lib/i18n';
+  import { t, time, type Key } from '../lib/i18n';
   import { ask, confirmDialog, download, h, pickFile, toast } from '../lib/ui';
   import { enableNotifications } from '../lib/sound';
+  import { validateAuthForm, validateSupabaseConfig } from '../lib/validation';
+  import {
+    clearLocalSupabaseConfig,
+    getAuthSession,
+    getSupabaseConfig,
+    hasEnvSupabaseConfig,
+    onAuthChange,
+    saveLocalSupabaseConfig,
+    signIn,
+    signOut,
+    signUp,
+    SupabaseError,
+    type AuthErrorCode,
+  } from '../lib/supabase';
+  import { cloudStatus, lastSyncAt, lastSyncError, onCloudChange, syncNow } from '../lib/cloudSync';
   import type { Settings, SubjectCategory } from '../lib/types';
 
   const $ = (id: string) => document.getElementById(id)!;
   const view = $('view-settings');
   const field = <T extends HTMLElement = HTMLInputElement>(name: string) => view.querySelector(`[name=${name}]`) as T;
+
+  let authMode: 'signin' | 'signup' = 'signin';
+  let authBusy = false;
+
+  const authErrorKey = (code: AuthErrorCode): Key => {
+    switch (code) {
+      case 'invalid_credentials':
+        return 'errAuthInvalid';
+      case 'email_not_confirmed':
+        return 'errAuthUnconfirmed';
+      case 'user_exists':
+        return 'errAuthExists';
+      case 'weak_password':
+        return 'errAuthWeak';
+      case 'rate_limit':
+        return 'errAuthRateLimit';
+      case 'offline':
+        return 'errAuthOffline';
+      default:
+        return 'errAuthGeneric';
+    }
+  };
+
+  function showFormErrors(form: HTMLFormElement, errors: Record<string, Key>) {
+    form.querySelectorAll<HTMLElement>('[data-err]').forEach((el) => {
+      const key = errors[el.dataset.err ?? ''];
+      if (key) {
+        el.textContent = t(key);
+        el.hidden = false;
+      } else {
+        el.textContent = '';
+        el.hidden = true;
+      }
+    });
+  }
+
+  function renderCloudAccount() {
+    const cfg = getSupabaseConfig();
+    const fromEnv = hasEnvSupabaseConfig();
+    const session = getAuthSession();
+    const st = cloudStatus();
+
+    const badge = $('cloud-status-badge');
+    const signedInBox = $('cloud-signed-in');
+    const authWrap = $('cloud-auth-wrap');
+    const cfgDetails = $('cloud-config-details') as HTMLDetailsElement;
+    const envNote = $('cloud-env-note');
+    const clearBtn = $('cloud-config-clear');
+
+    envNote.hidden = !fromEnv;
+    cfgDetails.hidden = fromEnv;
+    if (!fromEnv) {
+      const sbUrl = field('sbUrl');
+      const sbKey = field('sbKey');
+      if (document.activeElement !== sbUrl) sbUrl.value = cfg?.url ?? '';
+      if (document.activeElement !== sbKey) sbKey.value = cfg?.anonKey ?? '';
+      clearBtn.hidden = !cfg;
+      if (!cfg) cfgDetails.open = true;
+    }
+
+    if (!cfg) {
+      badge.hidden = true;
+      signedInBox.hidden = true;
+      authWrap.hidden = true;
+      return;
+    }
+
+    if (session) {
+      signedInBox.hidden = false;
+      authWrap.hidden = true;
+      $('cloud-user-email').textContent = session.user.email;
+      const last = lastSyncAt();
+      $('cloud-last-sync').textContent = last ? t('syncLastAt', { t: time(last) }) : '';
+      const errEl = $('cloud-sync-error');
+      const errMsg = lastSyncError();
+      errEl.hidden = !(st === 'error' && errMsg);
+      errEl.textContent = errMsg;
+
+      const syncBtn = $('cloud-sync-btn') as HTMLButtonElement;
+      syncBtn.disabled = st === 'syncing';
+      syncBtn.textContent = st === 'syncing' ? t('syncStatusSyncing') : t('syncNow');
+
+      badge.hidden = false;
+      badge.dataset.status = st;
+      const labelMap: Record<string, Key> = {
+        synced: 'syncStatusSynced',
+        syncing: 'syncStatusSyncing',
+        offline: 'syncStatusOffline',
+        error: 'syncStatusError',
+        idle: 'syncStatusIdle',
+      };
+      badge.textContent = t(labelMap[st] ?? 'syncStatusIdle');
+    } else {
+      badge.hidden = true;
+      signedInBox.hidden = true;
+      authWrap.hidden = false;
+
+      $('auth-mode-tabs').querySelectorAll<HTMLButtonElement>('[data-auth-mode]').forEach((btn) => {
+        btn.setAttribute('aria-selected', String(btn.dataset.authMode === authMode));
+      });
+      const submitBtn = $('cloud-auth-submit') as HTMLButtonElement;
+      submitBtn.disabled = authBusy;
+      submitBtn.textContent = authBusy ? t('authWorking') : t(authMode === 'signin' ? 'authSignIn' : 'authSignUp');
+      field('authPassword').autocomplete = authMode === 'signin' ? 'current-password' : 'new-password';
+    }
+  }
 
   function renderSubjects() {
     const d = getData();
@@ -196,6 +383,7 @@ const numbers = [
   }
 
   function render() {
+    renderCloudAccount();
     renderSubjects();
     renderSettings();
     renderSync();
@@ -206,6 +394,94 @@ const numbers = [
     render();
     subscribe(render);
     onSyncChange(renderSync);
+    onCloudChange(renderCloudAccount);
+    onAuthChange(renderCloudAccount);
+
+    $('auth-mode-tabs').addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-auth-mode]');
+      if (!btn) return;
+      authMode = btn.dataset.authMode === 'signup' ? 'signup' : 'signin';
+      $('cloud-auth-error').hidden = true;
+      renderCloudAccount();
+    });
+
+    $('cloud-auth-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (authBusy) return;
+      const form = e.currentTarget as HTMLFormElement;
+      const errBanner = $('cloud-auth-error');
+      errBanner.hidden = true;
+
+      const parsed = validateAuthForm({
+        email: field('authEmail').value,
+        password: field('authPassword').value,
+      });
+      if (!parsed.ok) {
+        showFormErrors(form, parsed.errors);
+        return;
+      }
+      showFormErrors(form, {});
+      authBusy = true;
+      renderCloudAccount();
+
+      try {
+        if (authMode === 'signin') {
+          await signIn(parsed.data.email, parsed.data.password);
+          field('authPassword').value = '';
+          toast(t('authWelcome'));
+        } else {
+          const res = await signUp(parsed.data.email, parsed.data.password);
+          field('authPassword').value = '';
+          if (res.needsConfirmation) {
+            toast(t('authCheckEmail'));
+            authMode = 'signin';
+          } else {
+            toast(t('authWelcome'));
+          }
+        }
+      } catch (err) {
+        const code = err instanceof SupabaseError ? err.code : 'unknown';
+        errBanner.textContent = t(authErrorKey(code));
+        errBanner.hidden = false;
+      } finally {
+        authBusy = false;
+        renderCloudAccount();
+      }
+    });
+
+    $('cloud-sync-btn').addEventListener('click', async () => {
+      const ok = await syncNow();
+      if (ok) toast(t('syncSuccess'));
+    });
+
+    $('cloud-signout-btn').addEventListener('click', async () => {
+      await signOut();
+      toast(t('authSignedOut'));
+    });
+
+    $('cloud-config-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const form = e.currentTarget as HTMLFormElement;
+      const parsed = validateSupabaseConfig({
+        url: field('sbUrl').value,
+        anonKey: field('sbKey').value,
+      });
+      if (!parsed.ok) {
+        showFormErrors(form, parsed.errors);
+        return;
+      }
+      showFormErrors(form, {});
+      saveLocalSupabaseConfig(parsed.data.url, parsed.data.anonKey);
+      ($('cloud-config-details') as HTMLDetailsElement).open = false;
+      toast(t('cloudConfigSaved'));
+      renderCloudAccount();
+    });
+
+    $('cloud-config-clear').addEventListener('click', () => {
+      clearLocalSupabaseConfig();
+      toast(t('saved'));
+      renderCloudAccount();
+    });
 
     $('subject-form').addEventListener('submit', (e) => {
       e.preventDefault();

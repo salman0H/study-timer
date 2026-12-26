@@ -9,6 +9,7 @@ import { chime, notify } from '../lib/sound';
 import { ask, confirmDialog, toast } from '../lib/ui';
 import { reviewOverdue } from '../lib/review';
 import { overdue } from '../lib/planner';
+import { initCloudSync } from '../lib/cloudSync';
 
 const TABS = ['timer', 'study', 'plan', 'report', 'settings'];
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -93,6 +94,7 @@ ready.then(() => {
   );
   refresh();
   route();
+  initCloudSync();
   addEventListener('hashchange', route);
   addEventListener('keydown', shortcuts);
   addEventListener('keyup', (e) => e.code === 'Space' && !typing(e) && !dialogOpen() && e.preventDefault());

@@ -28,6 +28,16 @@ export interface ExtraSessionFormValues {
   goldenQuote?: string;
 }
 
+export interface AuthFormValues {
+  email: string;
+  password: string;
+}
+
+export interface SupabaseConfigValues {
+  url: string;
+  anonKey: string;
+}
+
 function parseOptionalInt(raw: string, min: number, max: number): { valid: boolean; value?: number } {
   const clean = latinDigits(raw).trim();
   if (!clean) return { valid: true, value: undefined };
@@ -102,4 +112,30 @@ export function validateExtraSessionForm(input: {
       ...(goldenQuote ? { goldenQuote } : {}),
     },
   };
+}
+
+/** Typed validation for email/password sign-in and registration forms. */
+export function validateAuthForm(input: { email: string; password: string }): ValidationResult<AuthFormValues> {
+  const errors: Record<string, Key> = {};
+  const email = input.email.trim();
+  const password = input.password;
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = 'errEmailInvalid';
+  if (!password || password.length < 6) errors.password = 'errPasswordShort';
+
+  if (Object.keys(errors).length) return { ok: false, errors };
+  return { ok: true, data: { email, password } };
+}
+
+/** Validates a Supabase project URL and public anon/publishable key. */
+export function validateSupabaseConfig(input: { url: string; anonKey: string }): ValidationResult<SupabaseConfigValues> {
+  const errors: Record<string, Key> = {};
+  const url = input.url.trim().replace(/\/+$/, '');
+  const anonKey = input.anonKey.trim();
+
+  if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(url)) errors.url = 'errSupabaseUrl';
+  if (anonKey.length < 20) errors.anonKey = 'errSupabaseKey';
+
+  if (Object.keys(errors).length) return { ok: false, errors };
+  return { ok: true, data: { url, anonKey } };
 }
