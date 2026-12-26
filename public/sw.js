@@ -1,4 +1,4 @@
-const CACHE = 'study-timer-v2';
+const CACHE = 'study-timer-v3';
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
@@ -23,7 +23,10 @@ self.addEventListener('fetch', (e) => {
     caches.match(e.request).then((cached) => {
       const fresh = fetch(e.request)
         .then((res) => {
-          if (res.ok) caches.open(CACHE).then((c) => c.put(e.request, res.clone()));
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(e.request, copy));
+          }
           return res;
         })
         .catch(() => cached);
