@@ -113,6 +113,8 @@ ready.then(async () => {
     toast(t('authRecoveryReady'));
   } else if (authCallback === 'confirmed') {
     toast(t('authEmailConfirmed'));
+  } else if (authCallback === 'expired') {
+    toast(t('authLinkExpired'));
   }
 
   let lastRemoteToast = 0;

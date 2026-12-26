@@ -209,8 +209,15 @@ async function authFetch(
   return json;
 }
 
+function currentRedirectUrl(): string {
+  if (typeof location === 'undefined') return '';
+  return `${location.origin}${location.pathname}`;
+}
+
 export async function signUp(email: string, password: string): Promise<{ session: AuthSession | null; needsConfirmation: boolean }> {
-  const payload = await authFetch('/auth/v1/signup', { email: email.trim(), password });
+  const redirectTo = currentRedirectUrl();
+  const qs = redirectTo ? `?redirect_to=${encodeURIComponent(redirectTo)}` : '';
+  const payload = await authFetch(`/auth/v1/signup${qs}`, { email: email.trim(), password });
   const session = normalizeSessionPayload(payload);
   if (session) {
     setStoredSession(session);
@@ -229,8 +236,9 @@ export async function signIn(email: string, password: string): Promise<AuthSessi
 }
 
 export async function requestPasswordReset(email: string): Promise<void> {
-  const redirectTo = `${location.origin}${location.pathname}`;
-  await authFetch(`/auth/v1/recover?redirect_to=${encodeURIComponent(redirectTo)}`, {
+  const redirectTo = currentRedirectUrl();
+  const qs = redirectTo ? `?redirect_to=${encodeURIComponent(redirectTo)}` : '';
+  await authFetch(`/auth/v1/recover${qs}`, {
     email: email.trim(),
   });
 }
@@ -245,11 +253,17 @@ export async function updateUserPassword(newPassword: string): Promise<void> {
 
 /**
  * Inspects URL hash on page load for Supabase auth redirect callbacks
- * (e.g. password recovery or email confirmation links) and establishes the session.
+ * (e.g. password recovery, email confirmation, or expired-link errors).
  */
-export async function handleAuthRedirectCallback(): Promise<'recovery' | 'confirmed' | null> {
+export async function handleAuthRedirectCallback(): Promise<'recovery' | 'confirmed' | 'expired' | null> {
   if (typeof location === 'undefined') return null;
   const rawHash = location.hash.replace(/^#/, '');
+  if (!rawHash) return null;
+
+  if (rawHash.includes('error_code=') || rawHash.includes('error=')) {
+    history.replaceState(null, '', `${location.pathname}${location.search}#account`);
+    return 'expired';
+  }
   if (!rawHash.includes('access_token=')) return null;
 
   const params = new URLSearchParams(rawHash);
