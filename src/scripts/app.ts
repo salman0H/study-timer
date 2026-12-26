@@ -9,7 +9,7 @@ import { chime, notify } from '../lib/sound';
 import { ask, confirmDialog, toast } from '../lib/ui';
 import { reviewOverdue } from '../lib/review';
 import { overdue } from '../lib/planner';
-import { initCloudSync, onRemoteSyncNotice } from '../lib/cloudSync';
+import { initCloudSync } from '../lib/cloudSync';
 import { handleAuthRedirectCallback } from '../lib/supabase';
 
 const TABS = ['timer', 'study', 'plan', 'report', 'settings', 'account'];
@@ -116,14 +116,6 @@ ready.then(async () => {
   } else if (authCallback === 'expired') {
     toast(t('authLinkExpired'));
   }
-
-  let lastRemoteToast = 0;
-  onRemoteSyncNotice((kind) => {
-    const now = Date.now();
-    if (now - lastRemoteToast < 3500) return;
-    lastRemoteToast = now;
-    toast(t(kind === 'timer' ? 'remoteTimerSynced' : 'remoteDataSynced'));
-  });
 
   addEventListener('hashchange', route);
   addEventListener('keydown', shortcuts);

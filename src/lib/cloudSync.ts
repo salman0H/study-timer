@@ -126,6 +126,7 @@ let lastMode: 'full' | 'delta' = 'full';
 let lastErr = '';
 let applyingRemote = false;
 let localDirty = true;
+let lastPushAt = 0;
 let inFlight: Promise<boolean> | null = null;
 let pushTimer: ReturnType<typeof setTimeout> | undefined;
 let remotePullTimer: ReturnType<typeof setTimeout> | undefined;
@@ -551,6 +552,7 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
             'user_id',
           ),
         ]);
+        lastPushAt = Date.now();
       }
 
       applyingRemote = true;
@@ -721,11 +723,12 @@ export function initCloudSync() {
 
   onRemoteDataChange(() => {
     if (applyingRemote || inFlight) return;
+    // Ignore Realtime postgres_changes echoes triggered by this device's own push.
+    if (Date.now() - lastPushAt < 4000) return;
     clearTimeout(remotePullTimer);
     remotePullTimer = setTimeout(() => {
-      void syncNow({ pullOnly: true }).then((ok) => {
-        if (ok) emitNotice('data');
-      });
+      if (Date.now() - lastPushAt < 4000) return;
+      void syncNow({ pullOnly: true });
     }, 650);
   });
 
