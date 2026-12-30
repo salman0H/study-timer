@@ -770,7 +770,8 @@ export function applyLang(next: Lang, root: ParentNode = document) {
   root.querySelectorAll<HTMLElement>('[data-i18n-label]').forEach((el) => {
     const v = t(el.dataset.i18nLabel as Key);
     el.removeAttribute('title');
-    el.dataset.tooltip = v;
+    if (el.matches('button, a')) el.dataset.tooltip = v;
+    else delete el.dataset.tooltip;
     el.setAttribute('aria-label', v);
   });
   document.title = t('appName');
