@@ -7,10 +7,17 @@ import { validateSubjectForm, type SubjectFormValues } from './validation';
 
 /**
  * Opens the Add Subject / Extracurricular Activity modal.
- * Selecting "Extracurricular" dynamically reveals book & activity fields inside the same dialog
- * with typed schema validation before closing.
+ * Selecting "Extracurricular" hides the academic "Subject name" field and switches
+ * to a dedicated activity/book form with typed schema validation.
  */
 export async function openAddSubjectDialog(): Promise<string | null> {
+  const categorySel = h(
+    'select',
+    { name: 'category', 'aria-label': t('category') },
+    h('option', { value: 'study' }, t('categoryStudy')),
+    h('option', { value: 'extra' }, t('categoryExtra')),
+  ) as HTMLSelectElement;
+
   const nameInput = h('input', {
     name: 'name',
     placeholder: t('subjectPh'),
@@ -19,21 +26,16 @@ export async function openAddSubjectDialog(): Promise<string | null> {
     autocomplete: 'off',
   }) as HTMLInputElement;
   const nameErr = h('span', { class: 'field-error', hidden: true });
-
-  const categorySel = h(
-    'select',
-    { name: 'category', 'aria-label': t('category') },
-    h('option', { value: 'study' }, t('categoryStudy')),
-    h('option', { value: 'extra' }, t('categoryExtra')),
-  ) as HTMLSelectElement;
+  const studyNameField = h('label', { class: 'field' }, h('span', {}, t('subject')), nameInput, nameErr);
 
   const bookInput = h('input', {
     name: 'defaultBookTitle',
     type: 'text',
-    maxlength: '140',
-    placeholder: t('bookTitlePh'),
+    maxlength: '60',
+    placeholder: t('extraTitlePh'),
     autocomplete: 'off',
   }) as HTMLInputElement;
+  const extraNameErr = h('span', { class: 'field-error', hidden: true });
 
   const pagesInput = h('input', {
     name: 'totalPages',
@@ -55,23 +57,28 @@ export async function openAddSubjectDialog(): Promise<string | null> {
   const extraFields = h(
     'div',
     { class: 'extra-form-section stack-sm', hidden: true },
-    h('label', { class: 'field' }, h('span', {}, t('bookTitleLabel')), bookInput),
+    h('label', { class: 'field' }, h('span', {}, t('extraTitleLabel')), bookInput, extraNameErr),
     h('label', { class: 'field' }, h('span', {}, t('totalPagesLabel')), pagesInput, pagesErr),
     h('label', { class: 'field' }, h('span', {}, t('activityNoteLabel')), noteInput),
   );
 
   const syncExtra = () => {
     const isExtra = categorySel.value === 'extra';
+    studyNameField.hidden = isExtra;
     extraFields.hidden = !isExtra;
+    nameErr.hidden = true;
+    extraNameErr.hidden = true;
     if (!isExtra) pagesErr.hidden = true;
+    const titleEl = document.querySelector<HTMLElement>('#app-dialog .dialog-title');
+    if (titleEl) titleEl.textContent = isExtra ? t('addExtraActivity') : t('addSubject');
   };
   categorySel.addEventListener('change', syncExtra);
 
   const body = h(
     'div',
     { class: 'stack-sm' },
-    h('label', { class: 'field' }, h('span', {}, t('subject')), nameInput, nameErr),
     h('label', { class: 'field' }, h('span', {}, t('category')), categorySel),
+    studyNameField,
     extraFields,
   );
 
@@ -86,20 +93,24 @@ export async function openAddSubjectDialog(): Promise<string | null> {
     ],
     beforeClose: (act) => {
       if (act !== 'ok') return true;
+      const isExtra = categorySel.value === 'extra';
+      const activeName = isExtra ? bookInput.value : nameInput.value;
       const res = validateSubjectForm({
-        name: nameInput.value,
+        name: activeName,
         category: categorySel.value,
-        defaultBookTitle: bookInput.value,
+        defaultBookTitle: isExtra ? bookInput.value : undefined,
         totalPages: pagesInput.value,
         activityNote: noteInput.value,
       });
-      nameErr.hidden = !res.ok && !res.errors.name ? true : res.ok;
-      pagesErr.hidden = !res.ok && !res.errors.totalPages ? true : res.ok;
+      nameErr.hidden = true;
+      extraNameErr.hidden = true;
+      pagesErr.hidden = true;
       if (!res.ok) {
         if (res.errors.name) {
-          nameErr.textContent = t(res.errors.name);
-          nameErr.hidden = false;
-          nameInput.focus();
+          const targetErr = isExtra ? extraNameErr : nameErr;
+          targetErr.textContent = t(res.errors.name);
+          targetErr.hidden = false;
+          (isExtra ? bookInput : nameInput).focus();
         }
         if (res.errors.totalPages) {
           pagesErr.textContent = t(res.errors.totalPages);

@@ -9,6 +9,13 @@ import { getData, uid, update } from './store';
 const MIN = 60_000;
 /** A gap longer than this between ticks means the device slept or the app was closed. */
 export const GAP_LIMIT = 3 * MIN;
+/** Max unattended runtime for an open-ended stopwatch with zero user input before freezing & asking. */
+export const IDLE_STOPWATCH_LIMIT = 3 * 60 * MIN;
+
+let lastUserActivity = Date.now();
+export function markUserActivity(now = Date.now()) {
+  lastUserActivity = now;
+}
 
 export interface FocusSummary {
   sessionId: string;
@@ -105,6 +112,8 @@ function closeSegment(d: AppData, t: TimerState, at: number, recordPauseStart = 
 }
 
 export function start(now = Date.now()) {
+  lastUserActivity = now;
+  lastTick = now;
   update((d) => {
     const t = timerOf(d);
     if (t.status === 'running') return;
@@ -358,16 +367,26 @@ export function tick(now = Date.now()): { gapFrom: number; gapTo: number } | nul
   const d = getData();
   const t = d.timer;
   if (!t || t.status !== 'running') {
-    lastTick = now;
+    // Keep lastTick at 0 while idle so a reloaded or cloud-synced running timer always checks t.heartbeat.
+    lastTick = 0;
     return null;
   }
-  const prev = lastTick || t.heartbeat;
+  const prev = lastTick ? Math.min(lastTick, t.heartbeat || lastTick) : (t.heartbeat || t.segStart || now);
   lastTick = now;
 
   if (now - prev > GAP_LIMIT) {
     // Freeze at the last moment we know the user was here; let the UI ask.
-    update((x) => x.timer && void closeSegment(x, x.timer, prev));
-    return { gapFrom: prev, gapTo: now };
+    const freezeAt = Math.max(t.segStart ?? prev, prev);
+    update((x) => x.timer && void closeSegment(x, x.timer, freezeAt));
+    return { gapFrom: freezeAt, gapTo: now };
+  }
+
+  // Prevent an unattended stopwatch (e.g. WakeLock keeping tab alive overnight) from logging ghost hours.
+  if (t.mode === 'stopwatch' && now - lastUserActivity > IDLE_STOPWATCH_LIMIT) {
+    const freezeAt = Math.max(t.segStart ?? lastUserActivity, lastUserActivity);
+    lastUserActivity = now;
+    update((x) => x.timer && void closeSegment(x, x.timer, freezeAt));
+    return { gapFrom: freezeAt, gapTo: now };
   }
 
   let changed = false;

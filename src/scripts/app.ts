@@ -1,7 +1,7 @@
 /** App shell: routing, language/theme, shortcuts, tick loop and background checks. */
 import { gsap } from 'gsap';
 import { ready, getData, subscribe, refresh } from '../lib/store';
-import { onPhaseEnd, reset, resolveGap, skip, tick, timerOf, toggle } from '../lib/engine';
+import { markUserActivity, onPhaseEnd, reset, resolveGap, skip, tick, timerOf, toggle } from '../lib/engine';
 import { applyLang, dur, t, time } from '../lib/i18n';
 import { applyTheme } from '../lib/theme';
 import { keepAwake } from '../lib/wakelock';
@@ -127,10 +127,21 @@ ready.then(async () => {
     if (s.notify) notify(t('phaseDone', { phase: t(phase) }), t('appName'));
   });
 
+  // Track real user presence so an unattended stopwatch cannot log ghost hours overnight.
+  const touchActivity = () => markUserActivity();
+  addEventListener('pointerdown', touchActivity, { passive: true });
+  addEventListener('keydown', touchActivity, { passive: true });
+  addEventListener('touchstart', touchActivity, { passive: true });
+
   // Ticks are cheap; real time comes from timestamps, so throttling is harmless.
   heartbeat();
   setInterval(heartbeat, 1000);
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && heartbeat());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      markUserActivity();
+      heartbeat();
+    }
+  });
 
   // Ask about finished plans when the app opens and whenever we are not studying.
   const maybeReview = () => timerOf().status !== 'running' && overdue().length && void reviewOverdue();

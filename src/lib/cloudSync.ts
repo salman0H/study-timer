@@ -129,6 +129,28 @@ const META_KEY = 'study-timer:cloud-sync-meta';
 const DEVICE_KEY = 'study-timer:device-id';
 const BG_DISCONNECT_MS = 45_000;
 const ECHO_GUARD_MS = 4000;
+/** A remote running timer untouched for >3h is treated as abandoned and frozen instead of resuming ghost hours. */
+const STALE_REMOTE_TIMER_MS = 3 * 60 * 60 * 1000;
+
+function sanitizeRemoteTimer(state: TimerState | null, remoteUpdatedAtMs: number, now: number): TimerState | null {
+  if (!state || state.status !== 'running') return state;
+  const lastAlive = Math.max(state.heartbeat || 0, state.segStart || 0, remoteUpdatedAtMs || 0);
+  if (lastAlive > 0 && now - lastAlive > STALE_REMOTE_TIMER_MS) {
+    const extra = state.segStart ? Math.max(0, lastAlive - state.segStart) : 0;
+    return {
+      ...state,
+      elapsed: state.elapsed + extra,
+      segStart: null,
+      status: 'paused',
+      pausedAt: null,
+      heartbeat: lastAlive,
+    };
+  }
+  return {
+    ...state,
+    heartbeat: Math.max(state.heartbeat || 0, remoteUpdatedAtMs || now),
+  };
+}
 
 let status: CloudStatus = 'unconfigured';
 let lastSync = 0;
@@ -440,7 +462,7 @@ export async function syncNow(opts: SyncOptions = {}): Promise<boolean> {
       const remoteTimerRow = rTimer[0];
       const mergedTimer: TimerState | null =
         remoteTimerRow && Number(remoteTimerRow.updated_at_ms) > localUpdatedAt
-          ? remoteTimerRow.state
+          ? sanitizeRemoteTimer(remoteTimerRow.state, Number(remoteTimerRow.updated_at_ms), now)
           : local.timer;
 
       const merged: AppData = {
@@ -822,7 +844,9 @@ export function initCloudSync() {
   onRemoteTimer((ev) => {
     if (ev.deviceId && ev.deviceId === getDeviceId()) return;
     const local = getData();
-    const nextSig = timerSignature(ev.state);
+    const now = Date.now();
+    const cleanTimer = sanitizeRemoteTimer(ev.state, ev.updatedAtMs || now, now);
+    const nextSig = timerSignature(cleanTimer);
     if (nextSig === lastTimerSig) return;
     lastTimerSig = nextSig;
     lastPushedTimerHash = hashStr(nextSig);
@@ -831,15 +855,15 @@ export function initCloudSync() {
       replaceData(
         {
           ...local,
-          timer: ev.state,
-          updatedAt: Math.max(local.updatedAt, ev.updatedAtMs || Date.now()),
+          timer: cleanTimer,
+          updatedAt: Math.max(local.updatedAt, ev.updatedAtMs || now),
         },
         { localOnly: true },
       );
     } finally {
       applyingRemote = false;
     }
-    lastSync = Date.now();
+    lastSync = now;
     emit();
     emitNotice('timer');
   });
