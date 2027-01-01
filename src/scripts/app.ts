@@ -37,10 +37,18 @@ function route() {
 }
 
 const dialogOpen = () => !!document.querySelector<HTMLDialogElement>('#app-dialog')?.open;
+const focusOpen = () => !document.getElementById('focus-overlay')?.hidden;
+const isTimerView = () => document.body.dataset.view === 'timer';
 const typing = (e: Event) => (e.target as HTMLElement).closest('input, textarea, select, [contenteditable]');
 
 function shortcuts(e: KeyboardEvent) {
   if (e.metaKey || e.ctrlKey || e.altKey || dialogOpen() || typing(e)) return;
+  if (e.code === 'Escape') {
+    if (focusOpen()) document.dispatchEvent(new CustomEvent('focus-close'));
+    return;
+  }
+  // Only trigger timer keyboard shortcuts while on the Timer view (or inside full-screen Focus overlay).
+  if (!isTimerView() && !focusOpen()) return;
   // e.code works on any keyboard layout (Persian included).
   switch (e.code) {
     case 'Space':
@@ -119,7 +127,7 @@ ready.then(async () => {
 
   addEventListener('hashchange', route);
   addEventListener('keydown', shortcuts);
-  addEventListener('keyup', (e) => e.code === 'Space' && !typing(e) && !dialogOpen() && e.preventDefault());
+  addEventListener('keyup', (e) => e.code === 'Space' && (isTimerView() || focusOpen()) && !typing(e) && !dialogOpen() && e.preventDefault());
 
   onPhaseEnd(({ phase }) => {
     const s = getData().settings;
