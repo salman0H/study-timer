@@ -20,10 +20,7 @@
     <div class="card chart-card">
       <div class="card-head chart-card-head">
         <h3 data-i18n="weeklyChartTitle"></h3>
-        <div class="chart-legend" id="chart-legend">
-          <span><i class="legend-swatch study" aria-hidden="true"></i><span data-i18n="chartLegendStudy"></span></span>
-          <span><i class="legend-swatch extra" aria-hidden="true"></i><span data-i18n="chartLegendExtra"></span></span>
-        </div>
+        <div class="chart-legend" id="chart-legend"></div>
       </div>
       <div class="chart" id="chart"></div>
     </div>
@@ -85,7 +82,7 @@
   function miniGauge(percent: number | null, tone: 'ok' | 'study') {
     const r = 16, c = 2 * Math.PI * r;
     const clamped = percent == null ? 0 : Math.max(0, Math.min(100, percent));
-    const root = svg('svg', { viewBox: '0 0 42 42', class: `mini-gauge ${tone}`, 'aria-hidden': 'true' });
+    const root = svg('svg', { viewBox: `0 0 ${42} ${42}`, class: `mini-gauge ${tone}`, 'aria-hidden': 'true' });
     root.append(
       svg('circle', { cx: 21, cy: 21, r, class: 'gauge-track' }),
       svg('circle', {
@@ -100,12 +97,15 @@
     return root;
   }
 
-  /** Weekly stacked bar chart with Y-axis gridlines, ticks, goal line, and Study + Extracurricular segments. */
-  function chart(days: Date[], studyTotals: number[], extraTotals: number[], goal: number) {
-    const W = 700, H = 250, padTop = 30, padBottom = 34, padLeft = 56, padRight = 18, bw = 42;
-    const combined = days.map((_, i) => studyTotals[i] + extraTotals[i]);
-    const maxData = Math.max(...combined, 600_000);
-    // Keep bars tall and legible even when dailyGoalMin is much larger than current week's logged time.
+  /**
+   * Weekly per-subject stacked bar chart.
+   * Each day renders a single aligned column clipped to one rounded silhouette,
+   * subdivided into colored segments per subject/activity with an interactive hover tooltip.
+   */
+  function renderWeeklyChart(r: WeekReport, goal: number) {
+    const wrap = $('chart');
+    const W = 700, H = 254, padTop = 32, padBottom = 34, padLeft = 58, padRight = 18, bw = 42;
+    const maxData = Math.max(...r.dayTotals, 600_000);
     const showGoal = goal <= maxData * 2.2;
     const max = Math.max(showGoal ? goal : 0, maxData * 1.15);
     const plotH = H - padTop - padBottom;
@@ -115,6 +115,59 @@
     const y = (ms: number) => baseY - (ms / max) * plotH;
 
     const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', class: 'bars' });
+    const defs = svg('defs', {});
+    root.append(defs);
+
+    const tooltip = h('div', { class: 'chart-tooltip', hidden: true });
+    const pct = getLang() === 'fa' ? '٪' : '%';
+
+    const showTip = (
+      ev: MouseEvent | FocusEvent,
+      info: { name: string; color: string; isExtra: boolean; ms: number; dayName: string; dayTotal: number },
+    ) => {
+      const share = info.dayTotal > 0 ? Math.round((info.ms / info.dayTotal) * 100) : 0;
+      tooltip.replaceChildren(
+        h(
+          'div',
+          { class: 'chart-tip-head' },
+          h('span', { class: 'dot', style: `background:${info.color}` }),
+          h('strong', {}, info.name),
+          info.isExtra ? h('span', { class: 'pill extra-pill' }, t('categoryExtra')) : null,
+        ),
+        h(
+          'div',
+          { class: 'chart-tip-row' },
+          h('span', { class: 'mono strong' }, dur(info.ms)),
+          h('span', { class: 'muted sm' }, `${num(share)}${pct}`),
+        ),
+        h('div', { class: 'chart-tip-sub muted sm' }, `${info.dayName} · ${t('total')}: ${dur(info.dayTotal)}`),
+      );
+      tooltip.hidden = false;
+
+      const wrapRect = wrap.getBoundingClientRect();
+      let cx: number;
+      let cy: number;
+      if ('clientX' in ev && ev.clientX) {
+        cx = ev.clientX - wrapRect.left;
+        cy = ev.clientY - wrapRect.top;
+      } else {
+        const targetRect = (ev.target as Element).getBoundingClientRect();
+        cx = targetRect.left + targetRect.width / 2 - wrapRect.left;
+        cy = targetRect.top - wrapRect.top;
+      }
+      const tw = tooltip.offsetWidth || 168;
+      const th = tooltip.offsetHeight || 68;
+      const left = Math.max(8, Math.min(wrapRect.width - tw - 8, cx - tw / 2));
+      const top = Math.max(6, cy - th - 14);
+      tooltip.style.left = `${left}px`;
+      tooltip.style.top = `${top}px`;
+    };
+
+    const hideTip = () => {
+      tooltip.hidden = true;
+      root.classList.remove('has-hover');
+      root.querySelectorAll('.chart-seg.active').forEach((el) => el.classList.remove('active'));
+    };
 
     // Horizontal Y-axis gridlines & labels
     [0.5, 1].forEach((ratio) => {
@@ -131,63 +184,109 @@
     }
 
     const today = new Date().toDateString();
-    // Always order weekdays Saturday → Friday from left to right in both locales.
-    days.forEach((d, i) => {
+
+    r.days.forEach((d, i) => {
       const x = padLeft + i * step + (step - bw) / 2;
-      const sMs = studyTotals[i];
-      const eMs = extraTotals[i];
-      const totalMs = sMs + eMs;
+      const totalMs = r.dayTotals[i];
       const isToday = d.toDateString() === today;
+      const dName = dayLabel(d);
 
-      const tipParts = [dayLabel(d)];
-      if (sMs > 0) tipParts.push(`${t('chartLegendStudy')}: ${dur(sMs)}`);
-      if (eMs > 0) tipParts.push(`${t('chartLegendExtra')}: ${dur(eMs)}`);
-      if (!totalMs) tipParts.push(dur(0));
-      const tipText = tipParts.join(' · ');
+      // Gather all subjects/activities studied on this day (study first, then extra; largest at bottom)
+      const segs = r.rows
+        .filter((row) => row.perDay[i] > 0)
+        .map((row) => ({
+          name: row.subject.name,
+          color: row.subject.color,
+          isExtra: row.subject.category === 'extra',
+          ms: row.perDay[i],
+        }))
+        .sort((a, b) => Number(a.isExtra) - Number(b.isExtra) || b.ms - a.ms);
 
-      const studyH = sMs > 0 ? Math.max(4, (sMs / max) * plotH) : 0;
-      const extraH = eMs > 0 ? Math.max(4, (eMs / max) * plotH) : 0;
-      const studyY = baseY - studyH;
-      const extraY = studyY - extraH;
-      const topY = totalMs > 0 ? Math.min(studyH ? studyY : baseY, extraH ? extraY : baseY) : baseY;
+      const totalH = totalMs > 0 ? Math.max(6, (totalMs / max) * plotH) : 0;
+      const topY = baseY - totalH;
 
-      if (studyH > 0) {
-        const sBar = svg('rect', {
-          x,
-          y: studyY,
-          width: bw,
-          height: studyH,
-          rx: extraH > 0 ? 2 : 6,
-          class: isToday ? 'chart-bar study today' : 'chart-bar study',
+      if (segs.length && totalH > 0) {
+        const clipId = `bar-clip-${i}`;
+        const clip = svg('clipPath', { id: clipId });
+        clip.append(svg('rect', { x, y: topY, width: bw, height: totalH, rx: 6 }));
+        defs.append(clip);
+
+        const group = svg('g', { 'clip-path': `url(#${clipId})`, class: isToday ? 'bar-stack today' : 'bar-stack' });
+
+        // Compute heights ensuring tiny segments stay hoverable while summing exactly to totalH
+        const minSeg = segs.length > 1 ? Math.min(4, totalH / segs.length) : totalH;
+        const rawHeights = segs.map((s) => Math.max(minSeg, (s.ms / totalMs) * totalH));
+        const sumRaw = rawHeights.reduce((a, b) => a + b, 0);
+        const scale = totalH / sumRaw;
+
+        let curY = baseY;
+        segs.forEach((seg, idx) => {
+          const segH = idx === segs.length - 1 ? Math.max(1, curY - topY) : rawHeights[idx] * scale;
+          const segY = curY - segH;
+          curY = segY;
+
+          const rect = svg('rect', {
+            x,
+            y: segY,
+            width: bw,
+            height: segH,
+            fill: seg.color,
+            class: 'chart-seg',
+            tabindex: 0,
+            role: 'button',
+            'aria-label': `${seg.name} — ${dur(seg.ms)} (${dName})`,
+          });
+
+          const tipInfo = { ...seg, dayName: dName, dayTotal: totalMs };
+          const onEnter = (ev: MouseEvent | FocusEvent) => {
+            root.classList.add('has-hover');
+            root.querySelectorAll('.chart-seg.active').forEach((el) => el.classList.remove('active'));
+            rect.classList.add('active');
+            showTip(ev, tipInfo);
+          };
+          rect.addEventListener('pointerenter', (ev) => onEnter(ev));
+          rect.addEventListener('pointermove', (ev) => showTip(ev, tipInfo));
+          rect.addEventListener('focus', (ev) => onEnter(ev));
+          rect.addEventListener('pointerleave', hideTip);
+          rect.addEventListener('blur', hideTip);
+
+          group.append(rect);
+
+          // Crisp 1.2px horizontal separator between stacked segments
+          if (idx < segs.length - 1) {
+            group.append(svg('line', { x1: x, x2: x + bw, y1: segY, y2: segY, class: 'seg-divider' }));
+          }
         });
-        const title = svg('title', {});
-        title.textContent = tipText;
-        sBar.append(title);
-        root.append(sBar);
-      }
 
-      if (extraH > 0) {
-        const eBar = svg('rect', {
-          x,
-          y: extraY,
-          width: bw,
-          height: extraH,
-          rx: 6,
-          class: isToday ? 'chart-bar extra today' : 'chart-bar extra',
-        });
-        const title = svg('title', {});
-        title.textContent = tipText;
-        eBar.append(title);
-        root.append(eBar);
+        root.append(group);
       }
 
       const label = svg('text', { x: x + bw / 2, y: H - 10, class: isToday ? 'axis today' : 'axis' });
-      label.textContent = dayLabel(d);
-      const value = svg('text', { x: x + bw / 2, y: Math.max(15, topY - 8), class: 'value' });
+      label.textContent = dName;
+      const value = svg('text', { x: x + bw / 2, y: Math.max(16, topY - 9), class: 'value' });
       value.textContent = totalMs ? dur(totalMs) : '';
       root.append(label, value);
     });
-    return root;
+
+    root.addEventListener('pointerleave', hideTip);
+    wrap.replaceChildren(root, tooltip);
+
+    // Dynamic per-subject color legend matching the stacked bars
+    const legendEl = $('chart-legend');
+    if (r.rows.length) {
+      legendEl.replaceChildren(
+        ...r.rows.slice(0, 8).map((row) =>
+          h(
+            'span',
+            {},
+            h('i', { class: 'legend-swatch', style: `background:${row.subject.color}`, 'aria-hidden': 'true' }),
+            row.subject.name,
+          ),
+        ),
+      );
+    } else {
+      legendEl.replaceChildren();
+    }
   }
 
   /** Subject/activity proportion donut chart with centered total and color legend. */
@@ -209,7 +308,7 @@
         cy: size / 2,
         r: rad,
         class: 'donut-seg',
-        stroke: row.subject.category === 'extra' ? 'var(--extra)' : row.subject.color,
+        stroke: row.subject.color,
         'stroke-dasharray': `${len.toFixed(2)} ${(circ - len).toFixed(2)}`,
         'stroke-dashoffset': (-acc * circ).toFixed(2),
       });
@@ -229,11 +328,10 @@
       { class: 'donut-legend' },
       ...r.rows.slice(0, 6).map((row) => {
         const share = Math.round((row.total / r.total) * 100);
-        const swatchColor = row.subject.category === 'extra' ? 'var(--extra)' : row.subject.color;
         return h(
           'li',
           {},
-          h('span', { class: 'dot', style: `background:${swatchColor}` }),
+          h('span', { class: 'dot', style: `background:${row.subject.color}` }),
           h('span', { class: 'grow donut-name' }, row.subject.name),
           h('span', { class: 'mono muted' }, `${num(share)}${pct}`),
           h('span', { class: 'mono strong' }, dur(row.total)),
@@ -328,7 +426,7 @@
       stat(t('streak'), t('days', { n: num(r.streak) })),
     );
 
-    $('chart').replaceChildren(chart(r.days, r.studyDayTotals, r.extraDayTotals, d.settings.dailyGoalMin * 60_000));
+    renderWeeklyChart(r, d.settings.dailyGoalMin * 60_000);
     $('donut-chart').replaceChildren(donutChart(r));
 
     const cell = (ms: number) => h('td', { class: ms ? 'mono' : 'mono muted' }, ms ? dur(ms) : '·');

@@ -658,32 +658,71 @@ body[data-timer='paused'] .time { color: var(--text); opacity: 0.68; }
 .chart-legend {
   display: flex;
   align-items: center;
-  gap: 0.9rem;
-  font-size: 0.84rem;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.85rem;
+  font-size: 0.82rem;
   color: var(--muted);
 }
-.chart-legend > span { display: inline-flex; align-items: center; gap: 0.4rem; }
-.legend-swatch { display: inline-block; width: 0.78rem; height: 0.78rem; border-radius: 3px; }
+.chart-legend > span { display: inline-flex; align-items: center; gap: 0.38rem; }
+.legend-swatch { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 999px; flex: none; }
 .legend-swatch.study { background: var(--accent); }
 .legend-swatch.extra { background: var(--extra); }
+.chart { position: relative; }
 .bars { width: 100%; height: auto; display: block; }
 .bars .axis-line { stroke: var(--border); stroke-width: 1.2; }
 .bars .grid-line { stroke: var(--border); stroke-width: 1; opacity: 0.55; }
-.bars .y-tick { fill: var(--muted); stroke: none; font: 11.5px var(--font); text-anchor: end; }
-.bars .chart-bar.study { fill: color-mix(in srgb, var(--accent) 68%, var(--surface-2)); stroke: none; }
-.bars .chart-bar.study.today { fill: var(--accent); }
-.bars .chart-bar.extra { fill: color-mix(in srgb, var(--extra) 76%, var(--surface-2)); stroke: none; }
-.bars .chart-bar.extra.today { fill: var(--extra); }
+.bars .y-tick { fill: var(--muted); stroke: none; font: 11.5px var(--font); text-anchor: end; direction: ltr; unicode-bidi: isolate; }
+.bars .chart-seg { cursor: pointer; transition: opacity 0.16s ease, filter 0.16s ease; }
+.bars .bar-stack:not(.today) .chart-seg { opacity: 0.86; }
+.bars.has-hover .chart-seg { opacity: 0.38; }
+.bars.has-hover .chart-seg.active { opacity: 1; filter: brightness(1.1); }
+.bars .seg-divider { stroke: var(--surface); stroke-width: 1.4; pointer-events: none; }
 .bars .goal-line { stroke: var(--muted); stroke-dasharray: 4 5; stroke-width: 1.2; opacity: 0.65; }
 .bars text { fill: var(--muted); stroke: none; font: 13px var(--font); text-anchor: middle; }
 .bars .axis.today { fill: var(--text); font-weight: 600; }
-.bars .value { fill: var(--text); font-size: 12.5px; font-weight: 600; }
+.bars .value { fill: var(--text); font-size: 12.5px; font-weight: 600; direction: ltr; unicode-bidi: isolate; }
+.chart-tooltip {
+  position: absolute;
+  z-index: 35;
+  pointer-events: none;
+  min-width: 152px;
+  max-width: 230px;
+  padding: 0.55rem 0.72rem;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, var(--text) 18%);
+  background: color-mix(in srgb, var(--surface) 94%, var(--bg));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 12px 30px rgb(0 0 0 / 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.chart-tip-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.84rem;
+  line-height: 1.3;
+}
+.chart-tip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  font-size: 0.9rem;
+}
+.chart-tip-sub {
+  font-size: 0.74rem;
+  padding-top: 0.22rem;
+  border-top: 1px dashed var(--border);
+}
 
 .donut-body { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
 .donut-svg { width: 158px; height: 158px; }
 .donut-track { fill: none; stroke: var(--surface-2); stroke-width: 18; }
 .donut-seg { fill: none; stroke-width: 18; transform: rotate(-90deg); transform-origin: center; }
-.donut-total { fill: var(--text); stroke: none; font: 700 15px var(--font); text-anchor: middle; }
+.donut-total { fill: var(--text); stroke: none; font: 700 15px var(--font); text-anchor: middle; direction: ltr; unicode-bidi: isolate; }
 .donut-legend { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 0.45rem; font-size: 0.9rem; }
 .donut-legend li { display: flex; align-items: center; gap: 0.55rem; }
 .donut-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

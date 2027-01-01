@@ -733,17 +733,17 @@ export function t(key: Key, vars: Record<string, string | number> = {}): string 
 
 export const num = (n: number) => new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(n);
 
-/** 5400000 → "1h 30m" / "۱س ۳۰د"; sub-minute positive durations show seconds. */
+/** 5400000 → "1″ 30′" / "۱″ ۳۰′" (bidi-isolated so RTL never jumbles hour/minute order). */
 export function dur(ms: number): string {
   if (ms > 0 && ms < 60_000) {
     const sec = Math.max(1, Math.round(ms / 1000));
-    return `${num(sec)}${t('s')}`;
+    return `\u2066${num(sec)}${t('s')}\u2069`;
   }
   const totalMin = Math.round(ms / 60000);
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
-  if (!h) return `${num(m)}${t('m')}`;
-  return m ? `${num(h)}${t('h')} ${num(m)}${t('m')}` : `${num(h)}${t('h')}`;
+  if (!h) return `\u2066${num(m)}′\u2069`;
+  return m ? `\u2066${num(h)}″ ${num(m)}′\u2069` : `\u2066${num(h)}″\u2069`;
 }
 
 /** Timer digits always use Latin numerals in the mono face. */
